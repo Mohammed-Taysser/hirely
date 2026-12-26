@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -18,13 +18,17 @@ import {
   Linkedin,
   Crown,
   Sparkles,
+  Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ReferralLeaderboard } from "@/components/referrals/ReferralLeaderboard";
 import { ReferralTierRewards } from "@/components/referrals/ReferralTierRewards";
 import { EmailDigestSettings } from "@/components/referrals/EmailDigestSettings";
 import { ReferralAnalytics } from "@/components/referrals/ReferralAnalytics";
+import { ApiError } from "@/lib/api/http";
+import { referralsApi, type ReferralDto } from "@/lib/api/referrals.api";
 
 interface Referral {
   id: string;
@@ -35,45 +39,6 @@ interface Referral {
   referredAt: Date;
   convertedAt?: Date;
 }
-
-// Mock referral data
-const mockReferrals: Referral[] = [
-  { 
-    id: 'r1', 
-    email: 'john@example.com', 
-    name: 'John Smith',
-    status: 'subscribed', 
-    pointsEarned: 500, 
-    referredAt: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000),
-    convertedAt: new Date(Date.now() - 25 * 24 * 60 * 60 * 1000),
-  },
-  { 
-    id: 'r2', 
-    email: 'sarah@example.com', 
-    name: 'Sarah Johnson',
-    status: 'signed_up', 
-    pointsEarned: 250, 
-    referredAt: new Date(Date.now() - 15 * 24 * 60 * 60 * 1000),
-    convertedAt: new Date(Date.now() - 14 * 24 * 60 * 60 * 1000),
-  },
-  { 
-    id: 'r3', 
-    email: 'mike@example.com', 
-    name: 'Mike Wilson',
-    status: 'pending', 
-    pointsEarned: 0, 
-    referredAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000),
-  },
-  { 
-    id: 'r4', 
-    email: 'lisa@example.com', 
-    name: 'Lisa Davis',
-    status: 'subscribed', 
-    pointsEarned: 500, 
-    referredAt: new Date(Date.now() - 45 * 24 * 60 * 60 * 1000),
-    convertedAt: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000),
-  },
-];
 
 const tierBonuses = {
   free: { base: 250, subscription: 500 },
@@ -89,8 +54,8 @@ const milestones = [
 ];
 
 export default function Referrals() {
+  const queryClient = useQueryClient();
   const { user } = useAuth();
-  const [referrals, setReferrals] = useState(mockReferrals);
   const [emailInput, setEmailInput] = useState("");
   const [copied, setCopied] = useState(false);
 
@@ -100,6 +65,57 @@ export default function Referrals() {
   // Generate unique referral code
   const referralCode = user?.id ? `HIRE${user.id.slice(0, 6).toUpperCase()}` : 'HIRE123ABC';
   const referralLink = `https://hirely.app/signup?ref=${referralCode}`;
+
+  const referralsQuery = useQuery({
+    queryKey: ["referrals", "list"],
+    queryFn: () => referralsApi.listReferrals(),
+  });
+
+  const inviteReferralMutation = useMutation({
+    mutationFn: (email: string) => referralsApi.sendReferralInvite({ email }),
+    onSuccess: () => {
+      toast.success(`Invitation sent to ${emailInput}!`);
+      setEmailInput("");
+      void queryClient.invalidateQueries({ queryKey: ["referrals", "list"] });
+    },
+    onError: (error: unknown) => {
+      toast.error(
+        error instanceof ApiError || error instanceof Error
+          ? error.message
+          : "Failed to send invitation",
+      );
+    },
+  });
+
+  const referrals = useMemo(() => {
+    const normalizeStatus = (status: string): Referral["status"] => {
+      const normalized = status.toLowerCase();
+      if (normalized === "signed_up" || normalized === "signed-up" || normalized === "signedup") {
+        return "signed_up";
+      }
+      if (normalized === "subscribed") {
+        return "subscribed";
+      }
+      return "pending";
+    };
+
+    return (referralsQuery.data ?? []).map((referral: ReferralDto): Referral => {
+      const status = normalizeStatus(referral.status);
+      const name = referral.email.split("@")[0];
+      const pointsEarned =
+        status === "subscribed" ? bonuses.subscription : status === "signed_up" ? bonuses.base : 0;
+
+      return {
+        id: referral.id,
+        email: referral.email,
+        name,
+        status,
+        pointsEarned,
+        referredAt: referral.createdAt ? new Date(referral.createdAt) : new Date(),
+        convertedAt: referral.convertedAt ? new Date(referral.convertedAt) : undefined,
+      };
+    });
+  }, [bonuses.base, bonuses.subscription, referralsQuery.data]);
 
   const totalEarned = referrals.reduce((sum, r) => sum + r.pointsEarned, 0);
   const successfulReferrals = referrals.filter(r => r.status !== 'pending').length;
@@ -129,21 +145,8 @@ export default function Referrals() {
       toast.error("Please enter a valid email address");
       return;
     }
-    
-    // Simulate sending invitation
-    toast.success(`Invitation sent to ${emailInput}!`);
-    setEmailInput("");
-    
-    // Add pending referral
-    const newReferral: Referral = {
-      id: `r${Date.now()}`,
-      email: emailInput,
-      name: emailInput.split('@')[0],
-      status: 'pending',
-      pointsEarned: 0,
-      referredAt: new Date(),
-    };
-    setReferrals(prev => [newReferral, ...prev]);
+
+    inviteReferralMutation.mutate(emailInput);
   };
 
   const shareOnTwitter = () => {
@@ -186,6 +189,16 @@ export default function Referrals() {
             Invite friends and earn bonus points for every successful referral
           </p>
         </div>
+
+        {referralsQuery.isError && (
+          <Card className="border-destructive/30">
+            <CardContent className="py-4 text-sm text-destructive">
+              {referralsQuery.error instanceof ApiError || referralsQuery.error instanceof Error
+                ? referralsQuery.error.message
+                : "Failed to load referrals"}
+            </CardContent>
+          </Card>
+        )}
 
         {/* Stats Cards */}
         <div className="grid gap-6 md:grid-cols-4">
@@ -316,8 +329,12 @@ export default function Referrals() {
                 onChange={(e) => setEmailInput(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && handleEmailInvite()}
               />
-              <Button onClick={handleEmailInvite}>
-                <Share2 className="h-4 w-4 mr-2" />
+              <Button onClick={handleEmailInvite} disabled={inviteReferralMutation.isPending}>
+                {inviteReferralMutation.isPending ? (
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                ) : (
+                  <Share2 className="h-4 w-4 mr-2" />
+                )}
                 Send Invite
               </Button>
             </div>
@@ -437,7 +454,11 @@ export default function Referrals() {
             <CardDescription>Track the status of your referrals</CardDescription>
           </CardHeader>
           <CardContent>
-            {referrals.length === 0 ? (
+            {referralsQuery.isLoading ? (
+              <div className="flex justify-center py-8">
+                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+              </div>
+            ) : referrals.length === 0 ? (
               <div className="text-center py-8 text-muted-foreground">
                 <Users className="h-12 w-12 mx-auto mb-3 opacity-50" />
                 <p>No referrals yet. Share your link to get started!</p>

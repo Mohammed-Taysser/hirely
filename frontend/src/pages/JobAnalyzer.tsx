@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -19,11 +19,15 @@ import {
   Target,
   Lightbulb,
   FileText,
-  ArrowRight
+  ArrowRight,
+  Loader2,
 } from "lucide-react";
-import { mockResumes } from "@/data/mockData";
 import { Resume, ExperienceItem } from "@/types";
 import { toast } from "sonner";
+import { useQuery } from "@tanstack/react-query";
+import { jobAnalyzerApi } from "@/lib/api/job-analyzer.api";
+import type { ResumeDto } from "@/lib/api/resumes.api";
+import { ApiError } from "@/lib/api/http";
 
 interface Suggestion {
   type: "match" | "missing" | "improvement";
@@ -39,6 +43,116 @@ interface AnalysisResult {
   missingSkills: string[];
   keywordMatches: { keyword: string; found: boolean }[];
 }
+
+type AnalyzerResumeSource = Resume | ResumeDto;
+
+type NormalizedAnalyzerResume = {
+  id: string;
+  title: string;
+  updatedAt: Date;
+  sections: Resume["sections"];
+};
+
+const normalizeResumeForAnalysis = (resume: AnalyzerResumeSource): NormalizedAnalyzerResume => {
+  if ("sections" in resume) {
+    return {
+      id: resume.id,
+      title: resume.title,
+      updatedAt: resume.updatedAt,
+      sections: resume.sections,
+    };
+  }
+
+  const sectionsRecord =
+    resume.data &&
+    typeof resume.data === "object" &&
+    "sections" in resume.data &&
+    resume.data.sections &&
+    typeof resume.data.sections === "object"
+      ? (resume.data.sections as Record<string, unknown>)
+      : {};
+
+  const summarySectionRaw = Object.values(sectionsRecord).find(
+    (section) =>
+      section &&
+      typeof section === "object" &&
+      "type" in section &&
+      section.type === "summary" &&
+      "content" in section,
+  ) as { content?: { text?: string } } | undefined;
+
+  const experienceSectionsRaw = Object.values(sectionsRecord).filter(
+    (section) =>
+      section &&
+      typeof section === "object" &&
+      "type" in section &&
+      section.type === "experience" &&
+      "content" in section,
+  ) as Array<{
+    content?: {
+      company?: string;
+      role?: string;
+      startDate?: string;
+      endDate?: string;
+    };
+  }>;
+
+  const skillsSectionRaw = Object.values(sectionsRecord).find(
+    (section) =>
+      section &&
+      typeof section === "object" &&
+      "type" in section &&
+      section.type === "skills" &&
+      "content" in section,
+  ) as { content?: { items?: unknown } } | undefined;
+
+  const experienceContent: ExperienceItem[] = experienceSectionsRaw.map((entry, index) => ({
+    id: `exp-${index + 1}`,
+    company: entry.content?.company ?? "",
+    position: entry.content?.role ?? "",
+    startDate: entry.content?.startDate ?? "",
+    endDate: entry.content?.endDate ?? "",
+    current: !entry.content?.endDate,
+    description: "",
+    highlights: [],
+  }));
+
+  const skillsContent = Array.isArray(skillsSectionRaw?.content?.items)
+    ? skillsSectionRaw.content.items
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0)
+    : [];
+
+  return {
+    id: resume.id,
+    title: resume.name,
+    updatedAt: new Date(resume.updatedAt),
+    sections: [
+      {
+        id: "summary",
+        type: "summary",
+        title: "Professional Summary",
+        content: summarySectionRaw?.content?.text ?? "",
+        order: 0,
+      },
+      {
+        id: "experience",
+        type: "experience",
+        title: "Work Experience",
+        content: experienceContent,
+        order: 1,
+      },
+      {
+        id: "skills",
+        type: "skills",
+        title: "Skills",
+        content: skillsContent,
+        order: 2,
+      },
+    ],
+  };
+};
 
 // Common tech keywords and their variations
 const skillMappings: Record<string, string[]> = {
@@ -63,7 +177,7 @@ function extractKeywords(text: string): string[] {
   const keywords = new Set<string>();
   
   // Extract multi-word phrases too
-  const phrases = text.toLowerCase().match(/[\w\.\+\#]+(?:\s+[\w\.\+\#]+){0,2}/g) || [];
+  const phrases = text.toLowerCase().match(/[\w.+#]+(?:\s+[\w.+#]+){0,2}/g) || [];
   
   [...words, ...phrases].forEach(word => {
     if (word.length > 2) {
@@ -74,7 +188,10 @@ function extractKeywords(text: string): string[] {
   return Array.from(keywords);
 }
 
-function analyzeJobDescription(resume: Resume, jobDescription: string): AnalysisResult {
+function analyzeJobDescription(
+  resume: Pick<Resume, "sections">,
+  jobDescription: string,
+): AnalysisResult {
   const jobKeywords = extractKeywords(jobDescription);
   const skills = (resume.sections.find(s => s.type === 'skills')?.content as string[]) || [];
   const experience = (resume.sections.find(s => s.type === 'experience')?.content as ExperienceItem[]) || [];
@@ -245,7 +362,23 @@ export default function JobAnalyzer() {
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
 
-  const selectedResume = mockResumes.find(r => r.id === selectedResumeId);
+  const resumesQuery = useQuery({
+    queryKey: ["job-analyzer", "resumes"],
+    queryFn: () => jobAnalyzerApi.listResumes(),
+  });
+
+  const selectedResumeQuery = useQuery({
+    queryKey: ["job-analyzer", "resume", selectedResumeId],
+    queryFn: () => jobAnalyzerApi.getResumeById(selectedResumeId),
+    enabled: Boolean(selectedResumeId),
+  });
+
+  const selectedResume = useMemo<NormalizedAnalyzerResume | null>(() => {
+    if (!selectedResumeQuery.data) {
+      return null;
+    }
+    return normalizeResumeForAnalysis(selectedResumeQuery.data);
+  }, [selectedResumeQuery.data]);
 
   const handleAnalyze = () => {
     if (!selectedResume) {
@@ -264,7 +397,7 @@ export default function JobAnalyzer() {
       setAnalysisResult(result);
       setIsAnalyzing(false);
       toast.success("Analysis complete!");
-    }, 1500);
+    }, 1000);
   };
 
   return (
@@ -303,16 +436,34 @@ export default function JobAnalyzer() {
                     <SelectValue placeholder="Select a resume" />
                   </SelectTrigger>
                   <SelectContent>
-                    {mockResumes.map((resume) => (
+                    {resumesQuery.isLoading && (
+                      <SelectItem value="__loading" disabled>
+                        Loading resumes...
+                      </SelectItem>
+                    )}
+                    {(resumesQuery.data ?? []).map((resume) => (
                       <SelectItem key={resume.id} value={resume.id}>
                         <div className="flex items-center gap-2">
                           <FileText className="h-4 w-4" />
-                          {resume.title}
+                          {resume.name}
                         </div>
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+                {resumesQuery.isError && (
+                  <p className="text-xs text-destructive mt-2">
+                    {resumesQuery.error instanceof ApiError
+                      ? resumesQuery.error.message
+                      : "Failed to load resumes"}
+                  </p>
+                )}
+                {selectedResumeId && selectedResumeQuery.isLoading && (
+                  <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Loading selected resume details...
+                  </div>
+                )}
 
                 {selectedResume && (
                   <div className="mt-4 p-3 bg-muted rounded-lg">

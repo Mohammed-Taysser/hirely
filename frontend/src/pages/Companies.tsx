@@ -15,6 +15,7 @@ import {
   Globe,
   MapPin,
   Users,
+  Loader2,
 } from "lucide-react";
 import {
   Dialog,
@@ -31,12 +32,27 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { mockCompanies } from "@/data/mockData";
 import { Company } from "@/types";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { companiesApi, type CompanyDto } from "@/lib/api/companies.api";
+import { ApiError } from "@/lib/api/http";
+import { toast } from "sonner";
+
+const mapCompanyDto = (company: CompanyDto): Company => ({
+  id: company.id,
+  name: company.name,
+  domain: company.domain ?? "",
+  description: company.description ?? "",
+  industry: company.industry ?? "",
+  size: company.size ?? "",
+  location: company.location ?? "",
+  logo: undefined,
+  createdAt: company.createdAt ? new Date(company.createdAt) : new Date(),
+});
 
 export default function Companies() {
+  const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState("");
-  const [companies, setCompanies] = useState<Company[]>(mockCompanies);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [newCompany, setNewCompany] = useState({
     name: "",
@@ -47,6 +63,55 @@ export default function Companies() {
     location: "",
   });
 
+  const companiesQuery = useQuery({
+    queryKey: ["companies"],
+    queryFn: async () => {
+      const companies = await companiesApi.listCompanies();
+      return companies.map(mapCompanyDto);
+    },
+  });
+
+  const createCompanyMutation = useMutation({
+    mutationFn: (input: Partial<CompanyDto>) => companiesApi.createCompany(input),
+    onSuccess: () => {
+      toast.success("Company created");
+      setNewCompany({
+        name: "",
+        domain: "",
+        description: "",
+        industry: "",
+        size: "",
+        location: "",
+      });
+      setIsDialogOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ["companies"] });
+    },
+    onError: (error: unknown) => {
+      toast.error(
+        error instanceof ApiError || error instanceof Error
+          ? error.message
+          : "Failed to create company",
+      );
+    },
+  });
+
+  const deleteCompanyMutation = useMutation({
+    mutationFn: (id: string) => companiesApi.deleteCompany(id),
+    onSuccess: () => {
+      toast.success("Company deleted");
+      void queryClient.invalidateQueries({ queryKey: ["companies"] });
+    },
+    onError: (error: unknown) => {
+      toast.error(
+        error instanceof ApiError || error instanceof Error
+          ? error.message
+          : "Failed to delete company",
+      );
+    },
+  });
+
+  const companies = companiesQuery.data ?? [];
+
   const filteredCompanies = companies.filter((company) =>
     company.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
     company.industry.toLowerCase().includes(searchQuery.toLowerCase())
@@ -54,19 +119,12 @@ export default function Companies() {
 
   const handleAddCompany = () => {
     if (newCompany.name && newCompany.domain) {
-      const company: Company = {
-        id: String(companies.length + 1),
-        ...newCompany,
-        createdAt: new Date(),
-      };
-      setCompanies([...companies, company]);
-      setNewCompany({ name: "", domain: "", description: "", industry: "", size: "", location: "" });
-      setIsDialogOpen(false);
+      createCompanyMutation.mutate(newCompany);
     }
   };
 
   const handleDeleteCompany = (id: string) => {
-    setCompanies(companies.filter((c) => c.id !== id));
+    deleteCompanyMutation.mutate(id);
   };
 
   return (
@@ -156,13 +214,28 @@ export default function Companies() {
                 <Button variant="outline" onClick={() => setIsDialogOpen(false)}>
                   Cancel
                 </Button>
-                <Button variant="hero" onClick={handleAddCompany}>
+                <Button
+                  variant="hero"
+                  onClick={handleAddCompany}
+                  disabled={createCompanyMutation.isPending}
+                >
+                  {createCompanyMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                   Add Company
                 </Button>
               </DialogFooter>
             </DialogContent>
           </Dialog>
         </div>
+
+        {companiesQuery.isError && (
+          <Card variant="flat" className="border-destructive/30">
+            <CardContent className="py-4 text-sm text-destructive">
+              {companiesQuery.error instanceof ApiError || companiesQuery.error instanceof Error
+                ? companiesQuery.error.message
+                : "Failed to load companies"}
+            </CardContent>
+          </Card>
+        )}
 
         {/* Search */}
         <div className="relative max-w-md">
@@ -176,7 +249,13 @@ export default function Companies() {
         </div>
 
         {/* Companies Grid */}
-        {filteredCompanies.length === 0 ? (
+        {companiesQuery.isLoading ? (
+          <Card variant="flat">
+            <CardContent className="flex items-center justify-center py-16">
+              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+            </CardContent>
+          </Card>
+        ) : filteredCompanies.length === 0 ? (
           <Card variant="flat" className="border-2 border-dashed">
             <CardContent className="flex flex-col items-center justify-center py-16">
               <div className="h-16 w-16 rounded-2xl bg-secondary flex items-center justify-center mb-4">
@@ -222,6 +301,7 @@ export default function Companies() {
                         <DropdownMenuItem
                           className="text-destructive"
                           onClick={() => handleDeleteCompany(company.id)}
+                          disabled={deleteCompanyMutation.isPending}
                         >
                           <Trash2 className="mr-2 h-4 w-4" />
                           Delete

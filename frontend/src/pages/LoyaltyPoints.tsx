@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -22,12 +22,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-} from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Select,
   SelectContent,
@@ -35,27 +30,35 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { 
-  Coins, 
-  Gift, 
-  TrendingUp, 
-  Users, 
-  Plus, 
+import {
+  Coins,
+  Gift,
+  TrendingUp,
+  Users,
+  Plus,
   Search,
   ArrowUpRight,
   ArrowDownRight,
   History,
   Award,
   Filter,
+  Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { format } from "date-fns";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  loyaltyApi,
+  type LoyaltyAdminTransactionDto,
+  type LoyaltyAdminUserBalanceDto,
+} from "@/lib/api/loyalty.api";
+import { ApiError } from "@/lib/api/http";
 
 interface UserBalance {
   id: string;
   name: string;
   email: string;
-  tier: 'free' | 'pro' | 'premium';
+  tier: "free" | "pro" | "premium";
   points: number;
   lifetimePoints: number;
   lastActivity: Date;
@@ -65,7 +68,7 @@ interface Transaction {
   id: string;
   userId: string;
   userName: string;
-  type: 'earned' | 'redeemed' | 'bonus' | 'expired';
+  type: "earned" | "redeemed" | "bonus" | "expired";
   points: number;
   description: string;
   createdAt: Date;
@@ -77,45 +80,41 @@ interface Redemption {
   userName: string;
   reward: string;
   pointsCost: number;
-  status: 'pending' | 'completed' | 'cancelled';
+  status: "pending" | "completed";
   redeemedAt: Date;
-  completedAt?: Date;
 }
 
-// Mock data
-const mockUsers: UserBalance[] = [
-  { id: '1', name: 'Alex Johnson', email: 'alex@example.com', tier: 'premium', points: 2500, lifetimePoints: 5000, lastActivity: new Date('2024-01-20') },
-  { id: '2', name: 'Sarah Chen', email: 'sarah@example.com', tier: 'pro', points: 1200, lifetimePoints: 2400, lastActivity: new Date('2024-01-19') },
-  { id: '3', name: 'Mike Williams', email: 'mike@example.com', tier: 'free', points: 450, lifetimePoints: 800, lastActivity: new Date('2024-01-18') },
-  { id: '4', name: 'Emily Davis', email: 'emily@example.com', tier: 'pro', points: 890, lifetimePoints: 1500, lastActivity: new Date('2024-01-17') },
-  { id: '5', name: 'James Brown', email: 'james@example.com', tier: 'premium', points: 3200, lifetimePoints: 6500, lastActivity: new Date('2024-01-20') },
-];
-
-const mockTransactions: Transaction[] = [
-  { id: 't1', userId: '1', userName: 'Alex Johnson', type: 'earned', points: 100, description: 'Resume creation bonus', createdAt: new Date('2024-01-20T10:00:00') },
-  { id: 't2', userId: '2', userName: 'Sarah Chen', type: 'redeemed', points: -500, description: 'Redeemed for Pro upgrade discount', createdAt: new Date('2024-01-19T15:30:00') },
-  { id: 't3', userId: '1', userName: 'Alex Johnson', type: 'bonus', points: 200, description: 'Admin bonus: Loyalty reward', createdAt: new Date('2024-01-18T09:00:00') },
-  { id: 't4', userId: '3', userName: 'Mike Williams', type: 'earned', points: 50, description: 'Profile completion', createdAt: new Date('2024-01-17T14:00:00') },
-  { id: 't5', userId: '5', userName: 'James Brown', type: 'redeemed', points: -1000, description: 'Redeemed for Premium upgrade', createdAt: new Date('2024-01-16T11:00:00') },
-];
-
-const mockRedemptions: Redemption[] = [
-  { id: 'r1', userId: '2', userName: 'Sarah Chen', reward: '10% Discount on Pro Plan', pointsCost: 500, status: 'completed', redeemedAt: new Date('2024-01-19'), completedAt: new Date('2024-01-19') },
-  { id: 'r2', userId: '5', userName: 'James Brown', reward: '1 Month Premium Free', pointsCost: 1000, status: 'completed', redeemedAt: new Date('2024-01-16'), completedAt: new Date('2024-01-16') },
-  { id: 'r3', userId: '1', userName: 'Alex Johnson', reward: 'Priority Support', pointsCost: 300, status: 'pending', redeemedAt: new Date('2024-01-20') },
-  { id: 'r4', userId: '4', userName: 'Emily Davis', reward: '5% Discount', pointsCost: 250, status: 'cancelled', redeemedAt: new Date('2024-01-15') },
-];
+const EMPTY_USERS: UserBalance[] = [];
+const EMPTY_TRANSACTIONS: Transaction[] = [];
 
 const tierColors = {
-  free: 'bg-secondary text-secondary-foreground',
-  pro: 'bg-primary/20 text-primary',
-  premium: 'bg-amber-500/20 text-amber-600',
+  free: "bg-secondary text-secondary-foreground",
+  pro: "bg-primary/20 text-primary",
+  premium: "bg-amber-500/20 text-amber-600",
 };
 
+const mapUserBalanceDto = (user: LoyaltyAdminUserBalanceDto): UserBalance => ({
+  id: user.userId,
+  name: user.userName,
+  email: user.userEmail,
+  tier: user.tier,
+  points: Number(user.balance),
+  lifetimePoints: Number(user.lifetimePoints),
+  lastActivity: user.lastActivityAt ? new Date(user.lastActivityAt) : new Date(),
+});
+
+const mapTransactionDto = (transaction: LoyaltyAdminTransactionDto): Transaction => ({
+  id: transaction.id,
+  userId: transaction.userId,
+  userName: transaction.userName,
+  type: transaction.type,
+  points: Number(transaction.amount),
+  description: transaction.description,
+  createdAt: new Date(transaction.createdAt),
+});
+
 export default function LoyaltyPoints() {
-  const [users, setUsers] = useState<UserBalance[]>(mockUsers);
-  const [transactions, setTransactions] = useState<Transaction[]>(mockTransactions);
-  const [redemptions] = useState<Redemption[]>(mockRedemptions);
+  const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState("");
   const [tierFilter, setTierFilter] = useState<string>("all");
   const [awardDialogOpen, setAwardDialogOpen] = useState(false);
@@ -123,49 +122,86 @@ export default function LoyaltyPoints() {
   const [bonusPoints, setBonusPoints] = useState("");
   const [bonusReason, setBonusReason] = useState("");
 
-  const totalPoints = users.reduce((sum, u) => sum + u.points, 0);
-  const totalRedemptions = redemptions.filter(r => r.status === 'completed').length;
-  const pendingRedemptions = redemptions.filter(r => r.status === 'pending').length;
+  const usersQuery = useQuery({
+    queryKey: ["loyalty", "admin", "balances"],
+    queryFn: async () => {
+      const balances = await loyaltyApi.adminListBalances();
+      return balances.map(mapUserBalanceDto);
+    },
+  });
 
-  const filteredUsers = users.filter(user => {
-    const matchesSearch = user.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+  const transactionsQuery = useQuery({
+    queryKey: ["loyalty", "admin", "transactions"],
+    queryFn: async () => {
+      const transactions = await loyaltyApi.adminListTransactions();
+      return transactions.map(mapTransactionDto);
+    },
+  });
+
+  const adjustBalanceMutation = useMutation({
+    mutationFn: (input: { userId: string; points: number; reason: string }) =>
+      loyaltyApi.adminAdjustBalance(input),
+    onSuccess: () => {
+      toast.success("Points awarded");
+      void queryClient.invalidateQueries({ queryKey: ["loyalty", "admin", "balances"] });
+      void queryClient.invalidateQueries({ queryKey: ["loyalty", "admin", "transactions"] });
+      setAwardDialogOpen(false);
+      setSelectedUser(null);
+      setBonusPoints("");
+      setBonusReason("");
+    },
+    onError: (error: unknown) => {
+      toast.error(
+        error instanceof ApiError || error instanceof Error
+          ? error.message
+          : "Failed to award points",
+      );
+    },
+  });
+
+  const users = usersQuery.data ?? EMPTY_USERS;
+  const transactions = transactionsQuery.data ?? EMPTY_TRANSACTIONS;
+
+  const redemptions = useMemo<Redemption[]>(
+    () =>
+      transactions
+        .filter((transaction) => transaction.type === "redeemed")
+        .map((transaction) => ({
+          id: transaction.id,
+          userId: transaction.userId,
+          userName: transaction.userName,
+          reward: transaction.description,
+          pointsCost: Math.abs(transaction.points),
+          status: "completed",
+          redeemedAt: transaction.createdAt,
+        })),
+    [transactions],
+  );
+
+  const totalPoints = users.reduce((sum, user) => sum + user.points, 0);
+  const totalRedemptions = redemptions.length;
+  const pendingRedemptions = 0;
+
+  const filteredUsers = users.filter((user) => {
+    const matchesSearch =
+      user.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       user.email.toLowerCase().includes(searchQuery.toLowerCase());
     const matchesTier = tierFilter === "all" || user.tier === tierFilter;
     return matchesSearch && matchesTier;
   });
 
   const handleAwardPoints = () => {
-    if (!selectedUser || !bonusPoints || parseInt(bonusPoints) <= 0) {
+    const points = Number.parseInt(bonusPoints, 10);
+    if (!selectedUser || Number.isNaN(points) || points <= 0) {
       toast.error("Please enter valid points amount");
       return;
     }
 
-    const points = parseInt(bonusPoints);
-    
-    // Update user balance
-    setUsers(prev => prev.map(u => 
-      u.id === selectedUser.id 
-        ? { ...u, points: u.points + points, lifetimePoints: u.lifetimePoints + points }
-        : u
-    ));
-
-    // Add transaction
-    const newTransaction: Transaction = {
-      id: `t${Date.now()}`,
+    adjustBalanceMutation.mutate({
       userId: selectedUser.id,
-      userName: selectedUser.name,
-      type: 'bonus',
-      points: points,
-      description: `Admin bonus: ${bonusReason || 'Manual award'}`,
-      createdAt: new Date(),
-    };
-    setTransactions(prev => [newTransaction, ...prev]);
-
-    toast.success(`Awarded ${points} points to ${selectedUser.name}`);
-    setAwardDialogOpen(false);
-    setSelectedUser(null);
-    setBonusPoints("");
-    setBonusReason("");
+      points,
+      reason: bonusReason.trim() || "Manual award",
+    });
   };
 
   const openAwardDialog = (user: UserBalance) => {
@@ -176,7 +212,6 @@ export default function LoyaltyPoints() {
   return (
     <DashboardLayout>
       <div className="space-y-6">
-        {/* Header */}
         <div>
           <h1 className="text-3xl font-display font-bold">Loyalty Points Management</h1>
           <p className="text-muted-foreground mt-1">
@@ -184,7 +219,18 @@ export default function LoyaltyPoints() {
           </p>
         </div>
 
-        {/* Stats Cards */}
+        {(usersQuery.isError || transactionsQuery.isError) && (
+          <Card variant="flat" className="border-destructive/30">
+            <CardContent className="py-4 text-sm text-destructive">
+              {usersQuery.error instanceof ApiError || usersQuery.error instanceof Error
+                ? usersQuery.error.message
+                : transactionsQuery.error instanceof ApiError || transactionsQuery.error instanceof Error
+                  ? transactionsQuery.error.message
+                  : "Failed to load loyalty admin data"}
+            </CardContent>
+          </Card>
+        )}
+
         <div className="grid gap-4 md:grid-cols-4">
           <Card>
             <CardHeader className="flex flex-row items-center justify-between pb-2">
@@ -222,13 +268,12 @@ export default function LoyaltyPoints() {
               <TrendingUp className="h-4 w-4 text-muted-foreground" />
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold">{Math.round(totalPoints / users.length)}</div>
+              <div className="text-2xl font-bold">{users.length > 0 ? Math.round(totalPoints / users.length) : 0}</div>
               <p className="text-xs text-muted-foreground">Current balance</p>
             </CardContent>
           </Card>
         </div>
 
-        {/* Tabs */}
         <Tabs defaultValue="balances" className="space-y-4">
           <TabsList>
             <TabsTrigger value="balances" className="gap-2">
@@ -245,7 +290,6 @@ export default function LoyaltyPoints() {
             </TabsTrigger>
           </TabsList>
 
-          {/* User Balances Tab */}
           <TabsContent value="balances" className="space-y-4">
             <Card>
               <CardHeader>
@@ -260,7 +304,7 @@ export default function LoyaltyPoints() {
                       <Input
                         placeholder="Search users..."
                         value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
+                        onChange={(event) => setSearchQuery(event.target.value)}
                         className="pl-10 w-[200px]"
                       />
                     </div>
@@ -280,57 +324,56 @@ export default function LoyaltyPoints() {
                 </div>
               </CardHeader>
               <CardContent>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>User</TableHead>
-                      <TableHead>Tier</TableHead>
-                      <TableHead className="text-right">Current Points</TableHead>
-                      <TableHead className="text-right">Lifetime Points</TableHead>
-                      <TableHead>Last Activity</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {filteredUsers.map((user) => (
-                      <TableRow key={user.id}>
-                        <TableCell>
-                          <div>
-                            <p className="font-medium">{user.name}</p>
-                            <p className="text-sm text-muted-foreground">{user.email}</p>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <Badge className={tierColors[user.tier]}>
-                            {user.tier.toUpperCase()}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-right font-medium">
-                          {user.points.toLocaleString()}
-                        </TableCell>
-                        <TableCell className="text-right text-muted-foreground">
-                          {user.lifetimePoints.toLocaleString()}
-                        </TableCell>
-                        <TableCell>{format(user.lastActivity, 'MMM d, yyyy')}</TableCell>
-                        <TableCell className="text-right">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => openAwardDialog(user)}
-                          >
-                            <Plus className="h-4 w-4 mr-1" />
-                            Award
-                          </Button>
-                        </TableCell>
+                {usersQuery.isLoading ? (
+                  <div className="flex items-center justify-center py-10">
+                    <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                  </div>
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>User</TableHead>
+                        <TableHead>Tier</TableHead>
+                        <TableHead className="text-right">Current Points</TableHead>
+                        <TableHead className="text-right">Lifetime Points</TableHead>
+                        <TableHead>Last Activity</TableHead>
+                        <TableHead className="text-right">Actions</TableHead>
                       </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredUsers.map((user) => (
+                        <TableRow key={user.id}>
+                          <TableCell>
+                            <div>
+                              <p className="font-medium">{user.name}</p>
+                              <p className="text-sm text-muted-foreground">{user.email}</p>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <Badge className={tierColors[user.tier]}>{user.tier.toUpperCase()}</Badge>
+                          </TableCell>
+                          <TableCell className="text-right font-medium">
+                            {user.points.toLocaleString()}
+                          </TableCell>
+                          <TableCell className="text-right text-muted-foreground">
+                            {user.lifetimePoints.toLocaleString()}
+                          </TableCell>
+                          <TableCell>{format(user.lastActivity, "MMM d, yyyy")}</TableCell>
+                          <TableCell className="text-right">
+                            <Button size="sm" variant="outline" onClick={() => openAwardDialog(user)}>
+                              <Plus className="h-4 w-4 mr-1" />
+                              Award
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                )}
               </CardContent>
             </Card>
           </TabsContent>
 
-          {/* Transaction History Tab */}
           <TabsContent value="transactions" className="space-y-4">
             <Card>
               <CardHeader>
@@ -338,42 +381,60 @@ export default function LoyaltyPoints() {
                 <CardDescription>All points earned, redeemed, and awarded</CardDescription>
               </CardHeader>
               <CardContent>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Date</TableHead>
-                      <TableHead>User</TableHead>
-                      <TableHead>Type</TableHead>
-                      <TableHead>Description</TableHead>
-                      <TableHead className="text-right">Points</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {transactions.map((tx) => (
-                      <TableRow key={tx.id}>
-                        <TableCell>{format(tx.createdAt, 'MMM d, yyyy HH:mm')}</TableCell>
-                        <TableCell className="font-medium">{tx.userName}</TableCell>
-                        <TableCell>
-                          <Badge variant={tx.type === 'redeemed' ? 'destructive' : tx.type === 'bonus' ? 'default' : 'secondary'}>
-                            {tx.type === 'earned' && <TrendingUp className="h-3 w-3 mr-1" />}
-                            {tx.type === 'redeemed' && <ArrowDownRight className="h-3 w-3 mr-1" />}
-                            {tx.type === 'bonus' && <Award className="h-3 w-3 mr-1" />}
-                            {tx.type.charAt(0).toUpperCase() + tx.type.slice(1)}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-muted-foreground">{tx.description}</TableCell>
-                        <TableCell className={`text-right font-medium ${tx.points > 0 ? 'text-green-600' : 'text-red-600'}`}>
-                          {tx.points > 0 ? '+' : ''}{tx.points}
-                        </TableCell>
+                {transactionsQuery.isLoading ? (
+                  <div className="flex items-center justify-center py-10">
+                    <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                  </div>
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Date</TableHead>
+                        <TableHead>User</TableHead>
+                        <TableHead>Type</TableHead>
+                        <TableHead>Description</TableHead>
+                        <TableHead className="text-right">Points</TableHead>
                       </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                    </TableHeader>
+                    <TableBody>
+                      {transactions.map((transaction) => (
+                        <TableRow key={transaction.id}>
+                          <TableCell>{format(transaction.createdAt, "MMM d, yyyy HH:mm")}</TableCell>
+                          <TableCell className="font-medium">{transaction.userName}</TableCell>
+                          <TableCell>
+                            <Badge
+                              variant={
+                                transaction.type === "redeemed"
+                                  ? "destructive"
+                                  : transaction.type === "bonus"
+                                    ? "default"
+                                    : "secondary"
+                              }
+                            >
+                              {transaction.type === "earned" && <TrendingUp className="h-3 w-3 mr-1" />}
+                              {transaction.type === "redeemed" && (
+                                <ArrowDownRight className="h-3 w-3 mr-1" />
+                              )}
+                              {transaction.type === "bonus" && <Award className="h-3 w-3 mr-1" />}
+                              {transaction.type.charAt(0).toUpperCase() + transaction.type.slice(1)}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-muted-foreground">{transaction.description}</TableCell>
+                          <TableCell
+                            className={`text-right font-medium ${transaction.points > 0 ? "text-green-600" : "text-red-600"}`}
+                          >
+                            {transaction.points > 0 ? "+" : ""}
+                            {transaction.points}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                )}
               </CardContent>
             </Card>
           </TabsContent>
 
-          {/* Redemptions Tab */}
           <TabsContent value="redemptions" className="space-y-4">
             <Card>
               <CardHeader>
@@ -394,16 +455,13 @@ export default function LoyaltyPoints() {
                   <TableBody>
                     {redemptions.map((redemption) => (
                       <TableRow key={redemption.id}>
-                        <TableCell>{format(redemption.redeemedAt, 'MMM d, yyyy')}</TableCell>
+                        <TableCell>{format(redemption.redeemedAt, "MMM d, yyyy")}</TableCell>
                         <TableCell className="font-medium">{redemption.userName}</TableCell>
                         <TableCell>{redemption.reward}</TableCell>
                         <TableCell className="text-right">{redemption.pointsCost}</TableCell>
                         <TableCell>
-                          <Badge 
-                            variant={
-                              redemption.status === 'completed' ? 'default' : 
-                              redemption.status === 'pending' ? 'secondary' : 'destructive'
-                            }
+                          <Badge
+                            variant={redemption.status === "completed" ? "default" : "secondary"}
                           >
                             {redemption.status.charAt(0).toUpperCase() + redemption.status.slice(1)}
                           </Badge>
@@ -417,14 +475,11 @@ export default function LoyaltyPoints() {
           </TabsContent>
         </Tabs>
 
-        {/* Award Points Dialog */}
         <Dialog open={awardDialogOpen} onOpenChange={setAwardDialogOpen}>
           <DialogContent>
             <DialogHeader>
               <DialogTitle>Award Bonus Points</DialogTitle>
-              <DialogDescription>
-                Award bonus points to {selectedUser?.name}
-              </DialogDescription>
+              <DialogDescription>Award bonus points to {selectedUser?.name}</DialogDescription>
             </DialogHeader>
             <div className="space-y-4 py-4">
               <div className="space-y-2">
@@ -434,7 +489,7 @@ export default function LoyaltyPoints() {
                   type="number"
                   placeholder="100"
                   value={bonusPoints}
-                  onChange={(e) => setBonusPoints(e.target.value)}
+                  onChange={(event) => setBonusPoints(event.target.value)}
                 />
               </div>
               <div className="space-y-2">
@@ -443,17 +498,18 @@ export default function LoyaltyPoints() {
                   id="reason"
                   placeholder="e.g., Loyalty reward, referral bonus..."
                   value={bonusReason}
-                  onChange={(e) => setBonusReason(e.target.value)}
+                  onChange={(event) => setBonusReason(event.target.value)}
                 />
               </div>
               {selectedUser && (
                 <div className="bg-muted rounded-lg p-4">
                   <p className="text-sm text-muted-foreground">Current Balance</p>
                   <p className="text-2xl font-bold">{selectedUser.points.toLocaleString()} pts</p>
-                  {bonusPoints && parseInt(bonusPoints) > 0 && (
+                  {bonusPoints && Number.parseInt(bonusPoints, 10) > 0 && (
                     <p className="text-sm text-green-600 mt-1">
                       <ArrowUpRight className="h-3 w-3 inline mr-1" />
-                      New balance: {(selectedUser.points + parseInt(bonusPoints)).toLocaleString()} pts
+                      New balance:{" "}
+                      {(selectedUser.points + Number.parseInt(bonusPoints, 10)).toLocaleString()} pts
                     </p>
                   )}
                 </div>
@@ -463,7 +519,10 @@ export default function LoyaltyPoints() {
               <Button variant="outline" onClick={() => setAwardDialogOpen(false)}>
                 Cancel
               </Button>
-              <Button onClick={handleAwardPoints}>
+              <Button onClick={handleAwardPoints} disabled={adjustBalanceMutation.isPending}>
+                {adjustBalanceMutation.isPending && (
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                )}
                 <Plus className="h-4 w-4 mr-2" />
                 Award Points
               </Button>

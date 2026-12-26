@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { Button } from "@/components/ui/button";
@@ -21,10 +21,14 @@ import {
   User,
   Wand2,
   CheckCircle,
+  Loader2,
 } from "lucide-react";
-import { mockResumes } from "@/data/mockData";
 import { Resume, ContactInfo, ExperienceItem } from "@/types";
 import { toast } from "sonner";
+import { useQuery } from "@tanstack/react-query";
+import { coverLetterApi } from "@/lib/api/cover-letter.api";
+import { ApiError } from "@/lib/api/http";
+import type { ResumeDto } from "@/lib/api/resumes.api";
 
 const coverLetterTones = [
   { value: "professional", label: "Professional" },
@@ -33,21 +37,122 @@ const coverLetterTones = [
   { value: "conversational", label: "Conversational" },
 ];
 
+type CoverLetterResumeSource = Resume | ResumeDto;
+
+type NormalizedCoverLetterResume = {
+  id: string;
+  title: string;
+  updatedAt: Date;
+  contact?: ContactInfo;
+  summary: string;
+  experience: ExperienceItem[];
+  skills: string[];
+};
+
+const normalizeResumeForCoverLetter = (
+  resume: CoverLetterResumeSource,
+): NormalizedCoverLetterResume => {
+  if ("sections" in resume) {
+    const contact = resume.sections.find((section) => section.type === "contact")
+      ?.content as ContactInfo | undefined;
+    const summary = resume.sections.find((section) => section.type === "summary")
+      ?.content as string | undefined;
+    const experience = resume.sections.find((section) => section.type === "experience")
+      ?.content as ExperienceItem[] | undefined;
+    const skills = resume.sections.find((section) => section.type === "skills")
+      ?.content as string[] | undefined;
+
+    return {
+      id: resume.id,
+      title: resume.title,
+      updatedAt: resume.updatedAt,
+      contact,
+      summary: summary ?? "",
+      experience: experience ?? [],
+      skills: skills ?? [],
+    };
+  }
+
+  const sectionsRecord =
+    resume.data &&
+    typeof resume.data === "object" &&
+    "sections" in resume.data &&
+    resume.data.sections &&
+    typeof resume.data.sections === "object"
+      ? (resume.data.sections as Record<string, unknown>)
+      : {};
+
+  const summarySection = Object.values(sectionsRecord).find(
+    (section) =>
+      section &&
+      typeof section === "object" &&
+      "type" in section &&
+      section.type === "summary" &&
+      "content" in section,
+  ) as { content?: { text?: string } } | undefined;
+
+  const experienceSections = Object.values(sectionsRecord).filter(
+    (section) =>
+      section &&
+      typeof section === "object" &&
+      "type" in section &&
+      section.type === "experience" &&
+      "content" in section,
+  ) as Array<{
+    content?: {
+      company?: string;
+      role?: string;
+      startDate?: string;
+      endDate?: string;
+    };
+  }>;
+
+  const skillsSections = Object.values(sectionsRecord).filter(
+    (section) =>
+      section &&
+      typeof section === "object" &&
+      "type" in section &&
+      section.type === "skills" &&
+      "content" in section,
+  ) as Array<{ content?: { items?: unknown } }>;
+
+  const skills = skillsSections
+    .flatMap((section) => (Array.isArray(section.content?.items) ? section.content.items : []))
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+
+  const experience: ExperienceItem[] = experienceSections.map((entry, index) => ({
+    id: `exp-${index + 1}`,
+    company: entry.content?.company ?? "",
+    position: entry.content?.role ?? "",
+    startDate: entry.content?.startDate ?? "",
+    endDate: entry.content?.endDate ?? "",
+    current: !entry.content?.endDate,
+    description: "",
+    highlights: [],
+  }));
+
+  return {
+    id: resume.id,
+    title: resume.name,
+    updatedAt: new Date(resume.updatedAt),
+    summary: summarySection?.content?.text ?? "",
+    experience,
+    skills,
+  };
+};
+
 function generateCoverLetter(
-  resume: Resume,
+  resume: NormalizedCoverLetterResume,
   companyName: string,
   jobTitle: string,
   jobDescription: string,
   tone: string
 ): string {
-  const contact = resume.sections.find(s => s.type === 'contact')?.content as ContactInfo | undefined;
-  const summary = resume.sections.find(s => s.type === 'summary')?.content as string | undefined;
-  const experience = resume.sections.find(s => s.type === 'experience')?.content as ExperienceItem[] | undefined;
-  const skills = resume.sections.find(s => s.type === 'skills')?.content as string[] | undefined;
-
-  const name = contact?.fullName || "Your Name";
-  const latestRole = experience?.[0];
-  const topSkills = skills?.slice(0, 5).join(", ") || "relevant skills";
+  const name = resume.contact?.fullName || "Your Name";
+  const latestRole = resume.experience[0];
+  const topSkills = resume.skills.slice(0, 5).join(", ") || "relevant skills";
 
   // Extract keywords from job description for deeper matching
   const jdKeywords = jobDescription
@@ -55,13 +160,13 @@ function generateCoverLetter(
     .split(/\W+/)
     .filter(word => word.length > 4);
 
-  const matchingSkills = skills?.filter(skill => 
+  const matchingSkills = resume.skills.filter(skill => 
     jdKeywords.some(kw => skill.toLowerCase().includes(kw))
-  ) || [];
+  );
 
   // Also check experience descriptions for keyword overlap
   const relevantHighlights: string[] = [];
-  experience?.forEach(exp => {
+  resume.experience.forEach(exp => {
     exp.highlights.forEach(h => {
       if (jdKeywords.some(kw => h.toLowerCase().includes(kw))) {
         relevantHighlights.push(h);
@@ -104,7 +209,7 @@ function generateCoverLetter(
 
   const letter = `${toneStyle.greeting}
 
-${toneStyle.style} the ${jobTitle} position at ${companyName}. ${summary ? summary.slice(0, 200) : `With my background and passion for building great products, I believe I would be a valuable addition to your team.`}
+${toneStyle.style} the ${jobTitle} position at ${companyName}. ${resume.summary ? resume.summary.slice(0, 200) : `With my background and passion for building great products, I believe I would be a valuable addition to your team.`}
 
 ${experienceParagraph}
 
@@ -116,8 +221,8 @@ Thank you for considering my application. I look forward to the possibility of d
 
 ${toneStyle.closing}
 ${name}
-${contact?.email || ''}
-${contact?.phone || ''}`;
+${resume.contact?.email || ''}
+${resume.contact?.phone || ''}`;
 
   return letter;
 }
@@ -135,10 +240,46 @@ export default function CoverLetter() {
   const [generatedLetter, setGeneratedLetter] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
 
-  // Use passed resume if available, otherwise look in mock data
-  const selectedResume = passedResume?.id === selectedResumeId
-    ? passedResume
-    : mockResumes.find(r => r.id === selectedResumeId);
+  const resumesQuery = useQuery({
+    queryKey: ["cover-letter", "resumes"],
+    queryFn: () => coverLetterApi.listResumes(),
+  });
+
+  const selectedResumeQuery = useQuery({
+    queryKey: ["cover-letter", "resume", selectedResumeId],
+    queryFn: () => coverLetterApi.getResumeById(selectedResumeId),
+    enabled: Boolean(selectedResumeId) && passedResume?.id !== selectedResumeId,
+  });
+
+  const resumeOptions = useMemo(() => {
+    const deduped = new Map<string, { id: string; title: string }>();
+
+    if (passedResume) {
+      deduped.set(passedResume.id, { id: passedResume.id, title: passedResume.title });
+    }
+
+    for (const resume of resumesQuery.data ?? []) {
+      deduped.set(resume.id, { id: resume.id, title: resume.name });
+    }
+
+    return [...deduped.values()];
+  }, [passedResume, resumesQuery.data]);
+
+  const selectedResume = useMemo<NormalizedCoverLetterResume | null>(() => {
+    if (!selectedResumeId) {
+      return null;
+    }
+
+    if (passedResume?.id === selectedResumeId) {
+      return normalizeResumeForCoverLetter(passedResume);
+    }
+
+    if (selectedResumeQuery.data) {
+      return normalizeResumeForCoverLetter(selectedResumeQuery.data);
+    }
+
+    return null;
+  }, [passedResume, selectedResumeId, selectedResumeQuery.data]);
 
   const handleGenerate = () => {
     if (!selectedResume) {
@@ -156,7 +297,6 @@ export default function CoverLetter() {
 
     setIsGenerating(true);
     
-    // Simulate generation delay for UX
     setTimeout(() => {
       const letter = generateCoverLetter(
         selectedResume,
@@ -168,7 +308,7 @@ export default function CoverLetter() {
       setGeneratedLetter(letter);
       setIsGenerating(false);
       toast.success("Cover letter generated!");
-    }, 1000);
+    }, 700);
   };
 
   const handleCopy = () => {
@@ -225,24 +365,40 @@ export default function CoverLetter() {
                     <SelectValue placeholder="Select a resume" />
                   </SelectTrigger>
                   <SelectContent>
-                    {passedResume && (
-                      <SelectItem key={passedResume.id} value={passedResume.id}>
-                        <div className="flex items-center gap-2">
-                          <Wand2 className="h-4 w-4 text-primary" />
-                          {passedResume.title} (Current)
-                        </div>
+                    {resumesQuery.isLoading && (
+                      <SelectItem value="__loading" disabled>
+                        Loading resumes...
                       </SelectItem>
                     )}
-                    {mockResumes.filter(r => r.id !== passedResume?.id).map((resume) => (
-                      <SelectItem key={resume.id} value={resume.id}>
-                        <div className="flex items-center gap-2">
-                          <FileText className="h-4 w-4" />
-                          {resume.title}
-                        </div>
-                      </SelectItem>
-                    ))}
+                    {!resumesQuery.isLoading &&
+                      resumeOptions.map((resume) => (
+                        <SelectItem key={resume.id} value={resume.id}>
+                          <div className="flex items-center gap-2">
+                            {passedResume?.id === resume.id ? (
+                              <Wand2 className="h-4 w-4 text-primary" />
+                            ) : (
+                              <FileText className="h-4 w-4" />
+                            )}
+                            {resume.title}
+                            {passedResume?.id === resume.id ? " (Current)" : ""}
+                          </div>
+                        </SelectItem>
+                      ))}
                   </SelectContent>
                 </Select>
+                {resumesQuery.isError && (
+                  <p className="text-xs text-destructive mt-2">
+                    {resumesQuery.error instanceof ApiError
+                      ? resumesQuery.error.message
+                      : "Failed to load resumes"}
+                  </p>
+                )}
+                {selectedResumeId && selectedResumeQuery.isLoading && (
+                  <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Loading selected resume details...
+                  </div>
+                )}
               </CardContent>
             </Card>
 

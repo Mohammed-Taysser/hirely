@@ -45,11 +45,15 @@ import {
   ChevronRight,
   Timer,
   HeadphonesIcon,
+  Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { format } from "date-fns";
 import { useAuth } from "@/contexts/AuthContext";
 import { Progress } from "@/components/ui/progress";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { supportApi, type SupportTicketDto } from "@/lib/api/support.api";
+import { ApiError } from "@/lib/api/http";
 
 interface Ticket {
   id: string;
@@ -91,41 +95,7 @@ const slaInfo = {
   },
 };
 
-// Mock tickets
-const mockTickets: Ticket[] = [
-  {
-    id: 'TKT-001',
-    subject: 'Unable to export resume as PDF',
-    description: 'When I try to export my resume, the PDF download fails.',
-    category: 'technical',
-    priority: 'high',
-    status: 'in_progress',
-    createdAt: new Date('2024-01-18T10:00:00'),
-    updatedAt: new Date('2024-01-19T14:30:00'),
-    lastResponse: new Date('2024-01-19T14:30:00'),
-  },
-  {
-    id: 'TKT-002',
-    subject: 'Question about Pro plan features',
-    description: 'Can you clarify what features are included in the Pro plan?',
-    category: 'billing',
-    priority: 'low',
-    status: 'resolved',
-    createdAt: new Date('2024-01-15T09:00:00'),
-    updatedAt: new Date('2024-01-16T11:00:00'),
-    lastResponse: new Date('2024-01-16T11:00:00'),
-  },
-  {
-    id: 'TKT-003',
-    subject: 'Request for bulk import feature',
-    description: 'It would be great to have a bulk import feature for multiple resumes.',
-    category: 'feature',
-    priority: 'medium',
-    status: 'waiting',
-    createdAt: new Date('2024-01-10T16:00:00'),
-    updatedAt: new Date('2024-01-12T10:00:00'),
-  },
-];
+const EMPTY_TICKETS: Ticket[] = [];
 
 const statusColors = {
   open: 'bg-blue-500/20 text-blue-600',
@@ -151,11 +121,11 @@ const categoryIcons = {
 };
 
 export default function Support() {
+  const queryClient = useQueryClient();
   const { user } = useAuth();
   const userTier = user?.tier || 'free';
   const sla = slaInfo[userTier];
 
-  const [tickets, setTickets] = useState<Ticket[]>(mockTickets);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [newTicketOpen, setNewTicketOpen] = useState(false);
@@ -168,6 +138,65 @@ export default function Support() {
 
   // Training hours used (mock data)
   const trainingHoursUsed = userTier === 'premium' ? 4 : userTier === 'pro' ? 1 : 0;
+
+  const mapTicketDto = (ticket: SupportTicketDto): Ticket => {
+    const normalizedStatus = (
+      ["open", "in_progress", "waiting", "resolved", "closed"].includes(ticket.status)
+        ? ticket.status
+        : "open"
+    ) as Ticket["status"];
+
+    const normalizedPriority = (
+      ["low", "medium", "high", "urgent"].includes(ticket.priority ?? "")
+        ? ticket.priority
+        : "medium"
+    ) as Ticket["priority"];
+
+    return {
+      id: ticket.id,
+      subject: ticket.subject,
+      description: ticket.message,
+      category: "other",
+      priority: normalizedPriority,
+      status: normalizedStatus,
+      createdAt: ticket.createdAt ? new Date(ticket.createdAt) : new Date(),
+      updatedAt: ticket.createdAt ? new Date(ticket.createdAt) : new Date(),
+      lastResponse: ticket.createdAt ? new Date(ticket.createdAt) : undefined,
+    };
+  };
+
+  const ticketsQuery = useQuery({
+    queryKey: ["support", "tickets"],
+    queryFn: async () => {
+      const tickets = await supportApi.listTickets();
+      return tickets.map(mapTicketDto);
+    },
+  });
+
+  const createTicketMutation = useMutation({
+    mutationFn: (input: { subject: string; message: string; priority?: string }) =>
+      supportApi.createTicket(input),
+    onSuccess: () => {
+      toast.success("Support ticket created successfully");
+      setNewTicketOpen(false);
+      setNewTicket({
+        subject: "",
+        description: "",
+        category: "other",
+        priority: "medium",
+      });
+      void queryClient.invalidateQueries({ queryKey: ["support", "tickets"] });
+    },
+    onError: (error: unknown) => {
+      toast.error(
+        error instanceof ApiError || error instanceof Error
+          ? error.message
+          : "Failed to create support ticket",
+      );
+    },
+  });
+
+  const tickets = ticketsQuery.data ?? EMPTY_TICKETS;
 
   const filteredTickets = tickets.filter(ticket => {
     const matchesSearch = ticket.subject.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -185,22 +214,10 @@ export default function Support() {
       return;
     }
 
-    const ticket: Ticket = {
-      id: `TKT-${String(tickets.length + 1).padStart(3, '0')}`,
-      ...newTicket,
-      status: 'open',
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    };
-
-    setTickets(prev => [ticket, ...prev]);
-    toast.success("Support ticket created successfully");
-    setNewTicketOpen(false);
-    setNewTicket({
-      subject: '',
-      description: '',
-      category: 'other',
-      priority: 'medium',
+    createTicketMutation.mutate({
+      subject: newTicket.subject,
+      message: newTicket.description,
+      priority: newTicket.priority,
     });
   };
 
@@ -344,6 +361,16 @@ export default function Support() {
           </Card>
         </div>
 
+        {ticketsQuery.isError && (
+          <Card variant="flat" className="border-destructive/30">
+            <CardContent className="py-4 text-sm text-destructive">
+              {ticketsQuery.error instanceof ApiError || ticketsQuery.error instanceof Error
+                ? ticketsQuery.error.message
+                : "Failed to load support tickets"}
+            </CardContent>
+          </Card>
+        )}
+
         {/* SLA & Benefits Card */}
         <Card>
           <CardHeader>
@@ -448,7 +475,11 @@ export default function Support() {
             </div>
           </CardHeader>
           <CardContent>
-            {filteredTickets.length === 0 ? (
+            {ticketsQuery.isLoading ? (
+              <div className="flex items-center justify-center py-12">
+                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+              </div>
+            ) : filteredTickets.length === 0 ? (
               <div className="text-center py-12">
                 <HelpCircle className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
                 <h3 className="font-semibold mb-1">No tickets found</h3>

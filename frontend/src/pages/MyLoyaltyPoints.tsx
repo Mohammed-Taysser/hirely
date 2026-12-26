@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo } from "react";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -12,13 +12,17 @@ import {
   Clock,
   Calendar,
   ArrowUpRight,
-  ArrowDownRight,
   Sparkles,
   Crown,
   AlertTriangle,
+  Loader2,
 } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/contexts/AuthContext";
 import { RedeemPoints } from "@/components/billing/RedeemPoints";
+import { loyaltyApi, type LoyaltyPointTransactionDto } from "@/lib/api/loyalty.api";
+import { ApiError } from "@/lib/api/http";
+import { toast } from "sonner";
 
 interface PointsTransaction {
   id: string;
@@ -37,25 +41,6 @@ interface PointsBatch {
   source: string;
 }
 
-// Mock data for user's points
-const mockPointsBatches: PointsBatch[] = [
-  { id: 'b1', amount: 150, earnedAt: new Date(Date.now() - 60 * 24 * 60 * 60 * 1000), expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), source: 'Monthly subscription' },
-  { id: 'b2', amount: 200, earnedAt: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000), expiresAt: new Date(Date.now() + 60 * 24 * 60 * 60 * 1000), source: 'Resume created' },
-  { id: 'b3', amount: 500, earnedAt: new Date(Date.now() - 15 * 24 * 60 * 60 * 1000), expiresAt: new Date(Date.now() + 75 * 24 * 60 * 60 * 1000), source: 'Referral bonus' },
-  { id: 'b4', amount: 100, earnedAt: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000), expiresAt: new Date(Date.now() + 83 * 24 * 60 * 60 * 1000), source: 'Cover letter created' },
-  { id: 'b5', amount: 75, earnedAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000), expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), source: 'Daily login' },
-];
-
-const mockTransactions: PointsTransaction[] = [
-  { id: 't1', type: 'earned', amount: 75, description: 'Daily login bonus', date: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000) },
-  { id: 't2', type: 'redeemed', amount: -250, description: 'Redeemed: 5% Off Next Bill', date: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000) },
-  { id: 't3', type: 'earned', amount: 100, description: 'Cover letter created', date: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) },
-  { id: 't4', type: 'bonus', amount: 500, description: 'Referral: john@example.com signed up', date: new Date(Date.now() - 15 * 24 * 60 * 60 * 1000) },
-  { id: 't5', type: 'expired', amount: -100, description: 'Points expired', date: new Date(Date.now() - 20 * 24 * 60 * 60 * 1000) },
-  { id: 't6', type: 'earned', amount: 200, description: 'Resume created', date: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
-  { id: 't7', type: 'earned', amount: 150, description: 'Monthly subscription reward', date: new Date(Date.now() - 60 * 24 * 60 * 60 * 1000) },
-];
-
 // Points value in dollars
 const POINTS_TO_DOLLAR_RATE = 0.01; // 100 points = $1
 
@@ -66,21 +51,77 @@ const tierMultipliers = {
 };
 
 export default function MyLoyaltyPoints() {
+  const queryClient = useQueryClient();
   const { user } = useAuth();
-  const [userPoints, setUserPoints] = useState(1025);
-  const [transactions, setTransactions] = useState(mockTransactions);
+
+  const pointsQuery = useQuery({
+    queryKey: ["loyalty", "my-points"],
+    queryFn: () => loyaltyApi.getMyPoints(),
+  });
+
+  const transactionsQuery = useQuery({
+    queryKey: ["loyalty", "my-transactions"],
+    queryFn: () => loyaltyApi.getMyPointTransactions(),
+  });
+
+  const redeemPointsMutation = useMutation({
+    mutationFn: (reward: { pointsCost: number }) =>
+      loyaltyApi.redeemPoints({ points: reward.pointsCost }),
+    onSuccess: () => {
+      toast.success("Points redeemed");
+      void queryClient.invalidateQueries({ queryKey: ["loyalty", "my-points"] });
+      void queryClient.invalidateQueries({ queryKey: ["loyalty", "my-transactions"] });
+    },
+    onError: (error: unknown) => {
+      toast.error(
+        error instanceof ApiError || error instanceof Error
+          ? error.message
+          : "Failed to redeem points",
+      );
+    },
+  });
+
+  const userPoints = pointsQuery.data?.balance ?? 0;
+
+  const transactions = useMemo<PointsTransaction[]>(() => {
+    const raw = transactionsQuery.data as LoyaltyPointTransactionDto[] | undefined;
+    if (!raw || raw.length === 0) {
+      return [];
+    }
+
+    return raw.map((transaction) => ({
+      id: transaction.id,
+      type: transaction.type,
+      amount: Number(transaction.amount),
+      description: transaction.description,
+      date: new Date(transaction.createdAt),
+      expiresAt: transaction.expiresAt ? new Date(transaction.expiresAt) : undefined,
+    }));
+  }, [transactionsQuery.data]);
+
+  const pointsBatches = useMemo<PointsBatch[]>(() => {
+    return transactions
+      .filter((transaction) => transaction.amount > 0 && transaction.expiresAt)
+      .map((transaction) => ({
+        id: transaction.id,
+        amount: transaction.amount,
+        earnedAt: transaction.date,
+        expiresAt: transaction.expiresAt as Date,
+        source: transaction.description,
+      }));
+  }, [transactions]);
 
   const userTier = user?.tier || 'free';
   const multiplier = tierMultipliers[userTier];
   const pointsValue = (userPoints * POINTS_TO_DOLLAR_RATE).toFixed(2);
 
   // Calculate expiring soon (within 14 days)
-  const expiringBatches = mockPointsBatches.filter(b => {
+  const expiringBatches = pointsBatches.filter(b => {
     const daysUntilExpiry = Math.ceil((b.expiresAt.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
     return daysUntilExpiry > 0 && daysUntilExpiry <= 14;
   });
 
-  const totalExpiringSoon = expiringBatches.reduce((sum, b) => sum + b.amount, 0);
+  const totalExpiringSoon = pointsQuery.data?.expiringSoon ?? expiringBatches.reduce((sum, b) => sum + b.amount, 0);
 
   // Next tier threshold
   const tierThresholds = { free: 500, pro: 1000, premium: Infinity };
@@ -89,18 +130,13 @@ export default function MyLoyaltyPoints() {
   const progressToNext = nextTierName ? Math.min((userPoints / nextThreshold) * 100, 100) : 100;
 
   const handleRedeem = (reward: { name: string; pointsCost: number }) => {
-    const newTransaction: PointsTransaction = {
-      id: `t${Date.now()}`,
-      type: 'redeemed',
-      amount: -reward.pointsCost,
-      description: `Redeemed: ${reward.name}`,
-      date: new Date(),
-    };
-    setTransactions(prev => [newTransaction, ...prev]);
+    void reward.name;
+    redeemPointsMutation.mutate(reward);
   };
 
   const handlePointsUpdated = (newBalance: number) => {
-    setUserPoints(newBalance);
+    void newBalance;
+    void queryClient.invalidateQueries({ queryKey: ["loyalty", "my-points"] });
   };
 
   const getTransactionIcon = (type: PointsTransaction['type']) => {
@@ -146,6 +182,18 @@ export default function MyLoyaltyPoints() {
           />
         </div>
 
+        {(pointsQuery.isError || transactionsQuery.isError) && (
+          <Card variant="flat" className="border-destructive/30">
+            <CardContent className="py-4 text-sm text-destructive">
+              {(pointsQuery.error instanceof ApiError || pointsQuery.error instanceof Error
+                ? pointsQuery.error.message
+                : transactionsQuery.error instanceof ApiError || transactionsQuery.error instanceof Error
+                  ? transactionsQuery.error.message
+                  : "Failed to load loyalty data")}
+            </CardContent>
+          </Card>
+        )}
+
         {/* Stats Cards */}
         <div className="grid gap-6 md:grid-cols-3">
           {/* Total Points */}
@@ -157,15 +205,23 @@ export default function MyLoyaltyPoints() {
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <div className="flex items-baseline gap-2">
-                <span className="text-4xl font-bold">{userPoints.toLocaleString()}</span>
-                <span className="text-muted-foreground">pts</span>
-              </div>
-              <div className="mt-2 flex items-center gap-2">
-                <Badge variant="secondary" className="bg-green-500/10 text-green-600">
-                  ≈ ${pointsValue} value
-                </Badge>
-              </div>
+              {pointsQuery.isLoading ? (
+                <div className="py-4">
+                  <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-baseline gap-2">
+                    <span className="text-4xl font-bold">{userPoints.toLocaleString()}</span>
+                    <span className="text-muted-foreground">pts</span>
+                  </div>
+                  <div className="mt-2 flex items-center gap-2">
+                    <Badge variant="secondary" className="bg-green-500/10 text-green-600">
+                      ≈ ${pointsValue} value
+                    </Badge>
+                  </div>
+                </>
+              )}
             </CardContent>
           </Card>
 
@@ -257,29 +313,39 @@ export default function MyLoyaltyPoints() {
                 <CardDescription>All your points activity</CardDescription>
               </CardHeader>
               <CardContent>
-                <div className="space-y-4">
-                  {transactions.map((transaction) => (
-                    <div
-                      key={transaction.id}
-                      className="flex items-center justify-between py-3 border-b last:border-0"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="h-10 w-10 rounded-full bg-muted flex items-center justify-center">
-                          {getTransactionIcon(transaction.type)}
+                {transactionsQuery.isLoading ? (
+                  <div className="flex items-center justify-center py-10">
+                    <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                  </div>
+                ) : transactions.length === 0 ? (
+                  <div className="py-10 text-center text-sm text-muted-foreground">
+                    No point transactions yet.
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {transactions.map((transaction) => (
+                      <div
+                        key={transaction.id}
+                        className="flex items-center justify-between py-3 border-b last:border-0"
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="h-10 w-10 rounded-full bg-muted flex items-center justify-center">
+                            {getTransactionIcon(transaction.type)}
+                          </div>
+                          <div>
+                            <p className="font-medium">{transaction.description}</p>
+                            <p className="text-sm text-muted-foreground">
+                              {transaction.date.toLocaleDateString()}
+                            </p>
+                          </div>
                         </div>
-                        <div>
-                          <p className="font-medium">{transaction.description}</p>
-                          <p className="text-sm text-muted-foreground">
-                            {transaction.date.toLocaleDateString()}
-                          </p>
+                        <div className={`font-semibold ${transaction.amount >= 0 ? 'text-green-600' : 'text-muted-foreground'}`}>
+                          {transaction.amount >= 0 ? '+' : ''}{transaction.amount}
                         </div>
                       </div>
-                      <div className={`font-semibold ${transaction.amount >= 0 ? 'text-green-600' : 'text-muted-foreground'}`}>
-                        {transaction.amount >= 0 ? '+' : ''}{transaction.amount}
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </CardContent>
             </Card>
           </TabsContent>
@@ -291,54 +357,64 @@ export default function MyLoyaltyPoints() {
                 <CardDescription>Track when your points batches expire</CardDescription>
               </CardHeader>
               <CardContent>
-                <div className="space-y-4">
-                  {mockPointsBatches
-                    .filter(b => b.expiresAt > new Date())
-                    .sort((a, b) => a.expiresAt.getTime() - b.expiresAt.getTime())
-                    .map((batch) => {
-                      const daysUntil = Math.ceil((batch.expiresAt.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
-                      const isExpiringSoon = daysUntil <= 14;
+                {transactionsQuery.isLoading ? (
+                  <div className="flex items-center justify-center py-10">
+                    <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                  </div>
+                ) : pointsBatches.length === 0 ? (
+                  <div className="py-10 text-center text-sm text-muted-foreground">
+                    No expiring point batches available.
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {pointsBatches
+                      .filter(b => b.expiresAt > new Date())
+                      .sort((a, b) => a.expiresAt.getTime() - b.expiresAt.getTime())
+                      .map((batch) => {
+                        const daysUntil = Math.ceil((batch.expiresAt.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+                        const isExpiringSoon = daysUntil <= 14;
 
-                      return (
-                        <div
-                          key={batch.id}
-                          className={`flex items-center justify-between p-4 rounded-lg border ${
-                            isExpiringSoon ? 'border-orange-500/30 bg-orange-500/5' : ''
-                          }`}
-                        >
-                          <div className="flex items-center gap-3">
-                            <div className={`h-10 w-10 rounded-full flex items-center justify-center ${
-                              isExpiringSoon ? 'bg-orange-500/10' : 'bg-muted'
-                            }`}>
-                              <Coins className={`h-5 w-5 ${isExpiringSoon ? 'text-orange-500' : 'text-amber-500'}`} />
-                            </div>
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <p className="font-semibold">{batch.amount} points</p>
-                                {isExpiringSoon && (
-                                  <Badge variant="destructive" className="text-xs">
-                                    Expires soon
-                                  </Badge>
-                                )}
+                        return (
+                          <div
+                            key={batch.id}
+                            className={`flex items-center justify-between p-4 rounded-lg border ${
+                              isExpiringSoon ? 'border-orange-500/30 bg-orange-500/5' : ''
+                            }`}
+                          >
+                            <div className="flex items-center gap-3">
+                              <div className={`h-10 w-10 rounded-full flex items-center justify-center ${
+                                isExpiringSoon ? 'bg-orange-500/10' : 'bg-muted'
+                              }`}>
+                                <Coins className={`h-5 w-5 ${isExpiringSoon ? 'text-orange-500' : 'text-amber-500'}`} />
                               </div>
-                              <p className="text-sm text-muted-foreground">{batch.source}</p>
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <p className="font-semibold">{batch.amount} points</p>
+                                  {isExpiringSoon && (
+                                    <Badge variant="destructive" className="text-xs">
+                                      Expires soon
+                                    </Badge>
+                                  )}
+                                </div>
+                                <p className="text-sm text-muted-foreground">{batch.source}</p>
+                              </div>
+                            </div>
+                            <div className="text-right">
+                              <div className="flex items-center gap-1 text-sm">
+                                <Calendar className="h-4 w-4 text-muted-foreground" />
+                                <span className={isExpiringSoon ? 'text-orange-600 font-medium' : 'text-muted-foreground'}>
+                                  {formatDaysUntil(batch.expiresAt)}
+                                </span>
+                              </div>
+                              <p className="text-xs text-muted-foreground mt-1">
+                                {batch.expiresAt.toLocaleDateString()}
+                              </p>
                             </div>
                           </div>
-                          <div className="text-right">
-                            <div className="flex items-center gap-1 text-sm">
-                              <Calendar className="h-4 w-4 text-muted-foreground" />
-                              <span className={isExpiringSoon ? 'text-orange-600 font-medium' : 'text-muted-foreground'}>
-                                {formatDaysUntil(batch.expiresAt)}
-                              </span>
-                            </div>
-                            <p className="text-xs text-muted-foreground mt-1">
-                              {batch.expiresAt.toLocaleDateString()}
-                            </p>
-                          </div>
-                        </div>
-                      );
-                    })}
-                </div>
+                        );
+                      })}
+                  </div>
+                )}
               </CardContent>
             </Card>
           </TabsContent>
