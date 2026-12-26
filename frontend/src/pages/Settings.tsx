@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -24,18 +24,27 @@ import {
   Coins,
   Clock,
   Mail,
+  Loader2,
 } from "lucide-react";
-import { mockUserProfile } from "@/data/mockData";
 import { PushNotificationSettings } from "@/components/notifications/PushNotificationSettings";
 import { NotificationInbox } from "@/components/notifications/NotificationInbox";
 import { useDemoNotifications } from "@/components/notifications/InAppNotifications";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { settingsApi } from "@/lib/api/settings.api";
+import { ApiError } from "@/lib/api/http";
 
 export default function Settings() {
   const { triggerReferralConverted, triggerPointsExpiring, triggerMilestoneReached } = useDemoNotifications();
+  const queryClient = useQueryClient();
+
+  const profileQuery = useQuery({
+    queryKey: ["settings-profile"],
+    queryFn: settingsApi.getCurrentUser,
+  });
   
   const [formData, setFormData] = useState({
-    name: mockUserProfile.name,
-    email: mockUserProfile.email,
+    name: "",
+    email: "",
     phone: "",
     company: "",
     jobTitle: "",
@@ -62,9 +71,70 @@ export default function Settings() {
     showTutorials: true,
   });
 
+  useEffect(() => {
+    if (!profileQuery.data) {
+      return;
+    }
+    setFormData((prev) => ({
+      ...prev,
+      name: profileQuery.data.name ?? "",
+      email: profileQuery.data.email ?? "",
+    }));
+  }, [profileQuery.data]);
+
+  const updateMutation = useMutation({
+    mutationFn: () =>
+      settingsApi.updateUser(profileQuery.data?.id ?? "", {
+        name: formData.name.trim(),
+        email: formData.email.trim(),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["settings-profile"] });
+      void queryClient.invalidateQueries({ queryKey: ["profile-user"] });
+      toast.success("Settings saved successfully");
+    },
+    onError: (error) => {
+      const message = error instanceof ApiError ? error.message : "Failed to save settings";
+      toast.error(message);
+    },
+  });
+
   const handleSave = () => {
-    toast.success("Settings saved successfully");
+    if (!profileQuery.data?.id) {
+      toast.error("Profile is not loaded yet");
+      return;
+    }
+    updateMutation.mutate();
   };
+
+  if (profileQuery.isLoading) {
+    return (
+      <DashboardLayout>
+        <div className="min-h-[40vh] flex items-center justify-center">
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
+      </DashboardLayout>
+    );
+  }
+
+  if (profileQuery.isError) {
+    const message =
+      profileQuery.error instanceof ApiError
+        ? profileQuery.error.message
+        : "Failed to load settings";
+    return (
+      <DashboardLayout>
+        <Card>
+          <CardContent className="py-10 text-center space-y-3">
+            <p className="text-sm text-destructive">{message}</p>
+            <Button variant="outline" onClick={() => profileQuery.refetch()}>
+              Retry
+            </Button>
+          </CardContent>
+        </Card>
+      </DashboardLayout>
+    );
+  }
 
   return (
     <DashboardLayout>
@@ -453,9 +523,13 @@ export default function Settings() {
 
         {/* Save Button */}
         <div className="flex justify-end">
-          <Button onClick={handleSave} variant="hero" size="lg">
-            <Save className="mr-2 h-4 w-4" />
-            Save Changes
+          <Button onClick={handleSave} variant="hero" size="lg" disabled={updateMutation.isPending}>
+            {updateMutation.isPending ? (
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            ) : (
+              <Save className="mr-2 h-4 w-4" />
+            )}
+            {updateMutation.isPending ? "Saving..." : "Save Changes"}
           </Button>
         </div>
       </div>

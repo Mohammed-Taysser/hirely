@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect } from "react";
+import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -30,7 +30,7 @@ import { usePdfExport } from "@/hooks/usePdfExport";
 import { useResumeHistory } from "@/hooks/useResumeHistory";
 import { usePrintResume } from "@/hooks/usePrintResume";
 import { useExportResume } from "@/hooks/useExportResume";
-import { createResumeFromTemplate, ResumeTemplate, resumeTemplates } from "@/data/resumeTemplates";
+import type { ResumeTemplate } from "@/data/resumeTemplates";
 import {
   Save,
   Download,
@@ -62,7 +62,7 @@ import {
   GitCompare,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { Resume, ResumeSection, SectionType, ContactInfo, ExperienceItem, EducationItem, ProjectItem, CertificationItem, CourseItem, LanguageItem, VolunteerItem, PublicationItem, ReferenceItem, AwardItem } from "@/types";
 import { ExperienceEditor } from "@/components/resume/ExperienceEditor";
 import { EducationEditor } from "@/components/resume/EducationEditor";
@@ -96,6 +96,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { toast } from "sonner";
 import { BookOpen, Languages, Heart, Users, Trophy, TrendingUp } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { resumeEditorApi } from "@/lib/api/resume-editor.api";
+import type { ResumeDto, ResumeSnapshotDto } from "@/lib/api/resumes.api";
+import { ApiError } from "@/lib/api/http";
+import { renderTemplateResumeHtml } from "@/lib/templates/template-runtime";
 
 const sectionIcons: Record<SectionType, React.ElementType> = {
   contact: User,
@@ -172,6 +177,192 @@ const defaultResume: Resume = {
       content: [] as string[],
     },
   ],
+};
+
+type FrontendResumeSnapshot = {
+  resume: Resume;
+  style?: ResumeStyle;
+  hiddenSectionIds?: string[];
+};
+
+const FRONTEND_THEME_CONFIG_KEY = "__frontend_resume_snapshot__";
+
+const getSectionByType = (resume: Resume, type: SectionType): ResumeSection | undefined =>
+  resume.sections.find((section) => section.type === type);
+
+const extractSummaryText = (resume: Resume): string => {
+  const summarySection = getSectionByType(resume, "summary");
+  return typeof summarySection?.content === "string" ? summarySection.content.trim() : "";
+};
+
+const extractExperienceItems = (resume: Resume): ExperienceItem[] => {
+  const experienceSection = getSectionByType(resume, "experience");
+  if (!Array.isArray(experienceSection?.content)) {
+    return [];
+  }
+  return experienceSection.content as ExperienceItem[];
+};
+
+const toBackendResumeData = (resume: Resume): Record<string, unknown> => {
+  const summaryText = extractSummaryText(resume);
+  const experiences = extractExperienceItems(resume);
+
+  const sections: Record<string, unknown> = {
+    summary: {
+      type: "summary",
+      content: {
+        text: summaryText,
+      },
+    },
+  };
+
+  experiences.forEach((experience, index) => {
+    if (!experience.company?.trim() || !experience.position?.trim()) {
+      return;
+    }
+
+    sections[`experience_${index + 1}`] = {
+      type: "experience",
+      content: {
+        company: experience.company.trim(),
+        role: experience.position.trim(),
+        startDate: experience.startDate || undefined,
+        endDate: experience.current ? undefined : experience.endDate || undefined,
+      },
+    };
+  });
+
+  return {
+    meta: {
+      title: resume.title,
+      language: "en",
+    },
+    sections,
+  };
+};
+
+const buildFallbackResumeFromBackendData = (resume: ResumeDto): Resume => {
+  const sectionsRecord =
+    resume.data &&
+    typeof resume.data === "object" &&
+    "sections" in resume.data &&
+    resume.data.sections &&
+    typeof resume.data.sections === "object"
+      ? (resume.data.sections as Record<string, unknown>)
+      : {};
+
+  const summarySectionRaw = Object.values(sectionsRecord).find(
+    (section) =>
+      section &&
+      typeof section === "object" &&
+      "type" in section &&
+      section.type === "summary" &&
+      "content" in section,
+  ) as { content?: { text?: string } } | undefined;
+
+  const experienceSectionsRaw = Object.values(sectionsRecord).filter(
+    (section) =>
+      section &&
+      typeof section === "object" &&
+      "type" in section &&
+      section.type === "experience" &&
+      "content" in section,
+  ) as Array<{
+    content?: {
+      company?: string;
+      role?: string;
+      startDate?: string;
+      endDate?: string;
+    };
+  }>;
+
+  const fallback = structuredClone(defaultResume);
+  fallback.id = resume.id;
+  fallback.title = resume.name;
+  fallback.createdAt = new Date(resume.createdAt);
+  fallback.updatedAt = new Date(resume.updatedAt);
+
+  fallback.sections = fallback.sections.map((section) => {
+    if (section.type === "summary") {
+      return {
+        ...section,
+        content: summarySectionRaw?.content?.text ?? "",
+      };
+    }
+
+    if (section.type === "experience") {
+      const content: ExperienceItem[] = experienceSectionsRaw.map((exp, index) => ({
+        id: `exp-${index + 1}`,
+        company: exp.content?.company ?? "",
+        position: exp.content?.role ?? "",
+        startDate: exp.content?.startDate ?? "",
+        endDate: exp.content?.endDate ?? "",
+        current: !exp.content?.endDate,
+        description: "",
+        highlights: [],
+      }));
+
+      return {
+        ...section,
+        content,
+      };
+    }
+
+    return section;
+  });
+
+  return fallback;
+};
+
+const buildThemeConfigSnapshot = (
+  currentThemeConfig: Record<string, unknown> | null | undefined,
+  resume: Resume,
+  style: ResumeStyle,
+  hiddenSections: Set<string>,
+): Record<string, unknown> => {
+  const snapshot: FrontendResumeSnapshot = {
+    resume,
+    style,
+    hiddenSectionIds: Array.from(hiddenSections),
+  };
+
+  return {
+    ...(currentThemeConfig ?? {}),
+    [FRONTEND_THEME_CONFIG_KEY]: snapshot,
+  };
+};
+
+const hydrateFromResumeDto = (resume: ResumeDto) => {
+  const themeConfig =
+    resume.themeConfig && typeof resume.themeConfig === "object"
+      ? (resume.themeConfig as Record<string, unknown>)
+      : null;
+
+  const snapshot = themeConfig?.[FRONTEND_THEME_CONFIG_KEY] as FrontendResumeSnapshot | undefined;
+
+  if (snapshot?.resume) {
+    const hydratedResume: Resume = {
+      ...snapshot.resume,
+      id: resume.id,
+      title: resume.name || snapshot.resume.title,
+      createdAt: new Date(resume.createdAt),
+      updatedAt: new Date(resume.updatedAt),
+    };
+
+    return {
+      resume: hydratedResume,
+      style: snapshot.style ?? defaultStyle,
+      hiddenSections: new Set(snapshot.hiddenSectionIds ?? []),
+      themeConfig,
+    };
+  }
+
+  return {
+    resume: buildFallbackResumeFromBackendData(resume),
+    style: defaultStyle,
+    hiddenSections: new Set<string>(),
+    themeConfig,
+  };
 };
 
 function ContactEditor({ section, onUpdate }: { section: ResumeSection; onUpdate: (content: ContactInfo) => void }) {
@@ -977,7 +1168,14 @@ function ResumePreview({ resume, previewRef, style = defaultStyle, hiddenSection
 }
 
 export default function ResumeEditor() {
+  const { id: resumeIdParam } = useParams<{ id: string }>();
+  const location = useLocation();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const isNewResume = !resumeIdParam || resumeIdParam === "new";
+  const templateFromState =
+    (location.state as { templateId?: string } | null)?.templateId ?? null;
+
   const [resume, setResume] = useState<Resume>(defaultResume);
   const [expandedSection, setExpandedSection] = useState<string>("s1");
   const [previewMode, setPreviewMode] = useState(false);
@@ -990,6 +1188,9 @@ export default function ResumeEditor() {
   const [showWritingAssistant, setShowWritingAssistant] = useState(false);
   const [resumeStyle, setResumeStyle] = useState<ResumeStyle>(defaultStyle);
   const [hiddenSections, setHiddenSections] = useState<Set<string>>(new Set());
+  const [templateId, setTemplateId] = useState<string>("classic");
+  const [templateVersion, setTemplateVersion] = useState<string | null>(null);
+  const [themeConfig, setThemeConfig] = useState<Record<string, unknown> | null>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   
   const { 
@@ -1002,6 +1203,46 @@ export default function ResumeEditor() {
     canUndo, 
     canRedo 
   } = useResumeHistory(defaultResume);
+
+  const resumeQuery = useQuery({
+    queryKey: ["resume-editor", resumeIdParam],
+    queryFn: () => resumeEditorApi.getResumeById(resumeIdParam as string),
+    enabled: !isNewResume && Boolean(resumeIdParam),
+  });
+
+  const resumeSnapshotsQuery = useQuery({
+    queryKey: ["resume-snapshots", resumeIdParam],
+    queryFn: () =>
+      resumeEditorApi.listSnapshots(resumeIdParam as string, {
+        page: 1,
+        limit: 20,
+      }),
+    enabled: !isNewResume && Boolean(resumeIdParam),
+  });
+
+  useEffect(() => {
+    if (!resumeQuery.data) {
+      return;
+    }
+
+    const hydrated = hydrateFromResumeDto(resumeQuery.data);
+    setResume(hydrated.resume);
+    setResumeStyle(hydrated.style);
+    setHiddenSections(hydrated.hiddenSections);
+    setTemplateId(resumeQuery.data.templateId || "classic");
+    setTemplateVersion(resumeQuery.data.templateVersion ?? null);
+    setThemeConfig(hydrated.themeConfig);
+    setExpandedSection(hydrated.resume.sections[0]?.id ?? "");
+    saveVersion(hydrated.resume, "Loaded from server");
+  }, [resumeQuery.data, saveVersion]);
+
+  useEffect(() => {
+    if (!isNewResume || !templateFromState) {
+      return;
+    }
+
+    setTemplateId(templateFromState);
+  }, [isNewResume, templateFromState]);
   
   const { exportToPdf, isExporting } = usePdfExport({ 
     filename: resume.title.replace(/\s+/g, "-").toLowerCase() 
@@ -1013,6 +1254,110 @@ export default function ResumeEditor() {
     style: resumeStyle, 
     hiddenSections 
   });
+
+  const saveResumeMutation = useMutation({
+    mutationFn: async () => {
+      const summaryText = extractSummaryText(resume);
+      if (!summaryText) {
+        throw new Error("Summary section is required before saving");
+      }
+
+      const payload = {
+        name: resume.title.trim() || "Untitled Resume",
+        data: toBackendResumeData(resume),
+        templateId: templateId || "classic",
+        templateVersion: templateVersion ?? undefined,
+        themeConfig: buildThemeConfigSnapshot(themeConfig, resume, resumeStyle, hiddenSections),
+      };
+
+      if (isNewResume) {
+        return resumeEditorApi.createResume(payload);
+      }
+
+      return resumeEditorApi.updateResume(resumeIdParam as string, payload);
+    },
+    onSuccess: (savedResume) => {
+      const hydrated = hydrateFromResumeDto(savedResume);
+      setResume(hydrated.resume);
+      setThemeConfig(hydrated.themeConfig);
+      setTemplateId(savedResume.templateId || "classic");
+      setTemplateVersion(savedResume.templateVersion ?? null);
+      saveVersion(hydrated.resume, "Saved to server");
+      void queryClient.invalidateQueries({ queryKey: ["resumes-page"] });
+      void queryClient.invalidateQueries({ queryKey: ["resume-editor", savedResume.id] });
+
+      if (isNewResume) {
+        navigate(`/resumes/${savedResume.id}`, { replace: true });
+      }
+
+      toast.success("Resume saved successfully");
+    },
+    onError: (error) => {
+      const message = error instanceof ApiError ? error.message : "Failed to save resume";
+      toast.error(message);
+    },
+  });
+
+  const duplicateResumeMutation = useMutation({
+    mutationFn: () =>
+      resumeEditorApi.createResume({
+        name: `${resume.title} (Copy)`,
+        data: toBackendResumeData(resume),
+        templateId: templateId || "classic",
+        templateVersion: templateVersion ?? undefined,
+        themeConfig: buildThemeConfigSnapshot(themeConfig, resume, resumeStyle, hiddenSections),
+      }),
+    onSuccess: (createdResume) => {
+      void queryClient.invalidateQueries({ queryKey: ["resumes-page"] });
+      toast.success("Resume duplicated successfully");
+      navigate(`/resumes/${createdResume.id}`);
+    },
+    onError: (error) => {
+      const message = error instanceof ApiError ? error.message : "Failed to duplicate resume";
+      toast.error(message);
+    },
+  });
+
+  const snapshotVersions = useMemo(() => {
+    if (!resumeSnapshotsQuery.data?.data) {
+      return [];
+    }
+
+    return resumeSnapshotsQuery.data.data.map((snapshot: ResumeSnapshotDto) => {
+      const syntheticResumeDto: ResumeDto = {
+        id: snapshot.resumeId,
+        userId: snapshot.userId,
+        name: resume.title,
+        isDefault: false,
+        data: snapshot.data,
+        templateId,
+        templateVersion,
+        themeConfig: null,
+        createdAt: snapshot.createdAt,
+        updatedAt: snapshot.createdAt,
+      };
+
+      return {
+        id: `snapshot-${snapshot.id}`,
+        resume: hydrateFromResumeDto(syntheticResumeDto).resume,
+        timestamp: new Date(snapshot.createdAt),
+        label: "Server snapshot",
+      };
+    });
+  }, [resume.title, resumeSnapshotsQuery.data?.data, templateId, templateVersion]);
+
+  const combinedVersions = useMemo(() => [...snapshotVersions, ...versions], [snapshotVersions, versions]);
+  const combinedCurrentVersionIndex = snapshotVersions.length + currentVersionIndex;
+
+  const renderedTemplateHtml = useMemo(
+    () =>
+      renderTemplateResumeHtml(resume, templateId || "classic", {
+        accentColor: resumeStyle.accentColor,
+        fontFamily: resumeStyle.fontFamily,
+        fontSize: Math.max(12, Math.round(resumeStyle.fontSize * 0.9)),
+      }),
+    [resume, resumeStyle.accentColor, resumeStyle.fontFamily, resumeStyle.fontSize, templateId],
+  );
 
   const sensors = useSensors(
     useSensor(PointerSensor),
@@ -1113,12 +1458,19 @@ export default function ResumeEditor() {
   }, []);
 
   const handleSelectTemplate = useCallback((template: ResumeTemplate) => {
-    const newResume = createResumeFromTemplate(template);
-    setResume(newResume);
-    setExpandedSection(newResume.sections[0]?.id || "");
-    saveVersion(newResume, `Applied template: ${template.name}`);
+    setTemplateId(template.id);
+    setTemplateVersion(template.version ?? null);
+    const shouldRename = isNewResume && (!resume.title.trim() || resume.title === "Untitled Resume");
+    const nextResume: Resume = {
+      ...resume,
+      title: shouldRename ? template.name : resume.title,
+      updatedAt: new Date(),
+    };
+    setResume(nextResume);
+    setExpandedSection(nextResume.sections[0]?.id || "");
+    saveVersion(nextResume, `Applied template: ${template.name}`);
     toast.success(`Template "${template.name}" applied`);
-  }, [saveVersion]);
+  }, [isNewResume, resume, saveVersion]);
 
   const handleExportPdf = useCallback(() => {
     exportToPdf(previewRef);
@@ -1147,34 +1499,30 @@ export default function ResumeEditor() {
   }, [copyToClipboard, resume]);
 
   const handleDuplicate = useCallback(() => {
-    const duplicatedResume: Resume = {
-      ...resume,
-      id: `resume-${Date.now()}`,
-      title: `${resume.title} (Copy)`,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      sections: resume.sections.map(s => ({
-        ...s,
-        id: `${s.id}-copy-${Date.now()}`,
-      })),
-    };
-    setResume(duplicatedResume);
-    saveVersion(duplicatedResume, "Duplicated resume");
-    toast.success("Resume duplicated successfully");
-  }, [resume, saveVersion]);
+    duplicateResumeMutation.mutate();
+  }, [duplicateResumeMutation]);
 
   const handleSave = useCallback(() => {
-    saveVersion(resume, "Manual save");
-    toast.success("Resume saved successfully");
-  }, [resume, saveVersion]);
+    saveResumeMutation.mutate();
+  }, [saveResumeMutation]);
 
   const handleRestoreVersion = useCallback((versionId: string) => {
+    if (versionId.startsWith("snapshot-")) {
+      const serverVersion = combinedVersions.find((version) => version.id === versionId);
+      if (serverVersion) {
+        setResume(serverVersion.resume);
+        saveVersion(serverVersion.resume, "Restored server snapshot");
+        toast.success("Server snapshot restored");
+      }
+      return;
+    }
+
     const restored = restoreVersion(versionId);
     if (restored) {
       setResume(restored);
       toast.success("Version restored");
     }
-  }, [restoreVersion]);
+  }, [combinedVersions, restoreVersion, saveVersion]);
 
   const handleUndo = useCallback(() => {
     const prev = undo();
@@ -1192,18 +1540,45 @@ export default function ResumeEditor() {
     }
   }, [redo]);
 
-  const sortedSections = [...resume.sections].sort((a, b) => a.order - b.order);
-
-  // Keyboard shortcuts
   useKeyboardShortcuts({
     onSave: handleSave,
     onUndo: handleUndo,
     onRedo: handleRedo,
     onDuplicate: handleDuplicate,
-    onPreview: () => setPreviewMode(prev => !prev),
+    onPreview: () => setPreviewMode((prev) => !prev),
     onPrint: handlePrint,
     enabled: true,
   });
+
+  if (resumeQuery.isLoading && !isNewResume) {
+    return (
+      <DashboardLayout>
+        <div className="min-h-[40vh] flex items-center justify-center">
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
+      </DashboardLayout>
+    );
+  }
+
+  if (resumeQuery.isError && !isNewResume) {
+    const message =
+      resumeQuery.error instanceof ApiError ? resumeQuery.error.message : "Failed to load resume";
+
+    return (
+      <DashboardLayout>
+        <Card>
+          <CardContent className="py-8 space-y-4 text-center">
+            <p className="text-destructive text-sm">{message}</p>
+            <Button variant="outline" onClick={() => resumeQuery.refetch()}>
+              Retry
+            </Button>
+          </CardContent>
+        </Card>
+      </DashboardLayout>
+    );
+  }
+
+  const sortedSections = [...resume.sections].sort((a, b) => a.order - b.order);
 
   return (
     <DashboardLayout>
@@ -1223,8 +1598,16 @@ export default function ResumeEditor() {
           <div className="flex items-center gap-2 flex-wrap">
             <KeyboardShortcutsHelp />
             <ResumeImport onImport={(imported) => {
-              setResume(imported);
-              saveVersion(imported, "Imported resume");
+              const nextResume: Resume = {
+                ...imported,
+                id: isNewResume ? imported.id : resume.id,
+                title: isNewResume ? imported.title : resume.title,
+                createdAt: isNewResume ? imported.createdAt : resume.createdAt,
+                updatedAt: new Date(),
+                tier: resume.tier,
+              };
+              setResume(nextResume);
+              saveVersion(nextResume, "Imported resume");
             }} />
             <AIJobMatcher resume={resume} />
             <ATSScoreChecker resume={resume} onFixIssues={(updated) => {
@@ -1261,8 +1644,13 @@ export default function ResumeEditor() {
             <Button
               variant="outline"
               onClick={handleDuplicate}
+              disabled={duplicateResumeMutation.isPending}
             >
-              <Copy className="mr-2 h-4 w-4" />
+              {duplicateResumeMutation.isPending ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <Copy className="mr-2 h-4 w-4" />
+              )}
               Duplicate
             </Button>
             <Button
@@ -1349,9 +1737,13 @@ export default function ResumeEditor() {
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            <Button variant="hero" onClick={handleSave}>
-              <Save className="mr-2 h-4 w-4" />
-              Save
+            <Button variant="hero" onClick={handleSave} disabled={saveResumeMutation.isPending}>
+              {saveResumeMutation.isPending ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <Save className="mr-2 h-4 w-4" />
+              )}
+              {saveResumeMutation.isPending ? "Saving..." : "Save"}
             </Button>
           </div>
         </div>
@@ -1402,15 +1794,19 @@ export default function ResumeEditor() {
           <div className={cn("sticky top-8", previewMode ? "max-w-3xl mx-auto w-full" : "")}>
             <div className="flex items-center justify-between mb-4">
               <h3 className="font-semibold text-muted-foreground">Live Preview</h3>
-              <Badge variant="secondary">
-                {resume.tier.toUpperCase()}
-              </Badge>
+              <div className="flex items-center gap-2">
+                {resumeSnapshotsQuery.data?.data && resumeSnapshotsQuery.data.data.length > 0 && (
+                  <Badge variant="outline">{resumeSnapshotsQuery.data.data.length} snapshots</Badge>
+                )}
+                <Badge variant="outline">{templateId || "classic"}</Badge>
+                <Badge variant="secondary">{resume.tier.toUpperCase()}</Badge>
+              </div>
             </div>
             {showHistory && (
               <div className="mb-4">
                 <VersionHistory
-                  versions={versions}
-                  currentVersionIndex={currentVersionIndex}
+                  versions={combinedVersions}
+                  currentVersionIndex={combinedCurrentVersionIndex}
                   onRestore={handleRestoreVersion}
                   onUndo={handleUndo}
                   onRedo={handleRedo}
@@ -1464,7 +1860,33 @@ export default function ResumeEditor() {
                 />
               </div>
             )}
-            <ResumePreview resume={resume} previewRef={previewRef} style={resumeStyle} hiddenSections={hiddenSections} />
+            {previewMode ? (
+              <>
+                <div className="rounded-xl border border-border overflow-hidden bg-white shadow-lg">
+                  <iframe
+                    className="w-full h-[74vh]"
+                    srcDoc={renderedTemplateHtml}
+                    sandbox=""
+                    title={`${templateId || "classic"} template preview`}
+                  />
+                </div>
+                <div className="hidden">
+                  <ResumePreview
+                    resume={resume}
+                    previewRef={previewRef}
+                    style={resumeStyle}
+                    hiddenSections={hiddenSections}
+                  />
+                </div>
+              </>
+            ) : (
+              <ResumePreview
+                resume={resume}
+                previewRef={previewRef}
+                style={resumeStyle}
+                hiddenSections={hiddenSections}
+              />
+            )}
           </div>
         </div>
       </div>

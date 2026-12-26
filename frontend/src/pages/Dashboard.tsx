@@ -1,86 +1,178 @@
+import { useMemo } from "react";
+import { Link } from "react-router-dom";
+
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { AnalyticsCharts } from "@/components/dashboard/AnalyticsCharts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Link } from "react-router-dom";
-import {
-  FileText,
-  Building2,
-  Mail,
-  TrendingUp,
-  Plus,
-  ArrowRight,
-  Clock,
-  CheckCircle2,
-  AlertCircle,
-  BarChart3,
-} from "lucide-react";
-import { mockResumes, mockCompanies, mockEmails, mockActivities } from "@/data/mockData";
-import { formatDistanceToNow } from "date-fns";
-import { AnalyticsCharts } from "@/components/dashboard/AnalyticsCharts";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useAuth } from "@/contexts/AuthContext";
+import { ApiError } from "@/lib/api/http";
+import { dashboardApi } from "@/lib/api/dashboard.api";
+import { useQuery } from "@tanstack/react-query";
+import { formatDistanceToNow } from "date-fns";
+import {
+  AlertCircle,
+  ArrowRight,
+  BarChart3,
+  CheckCircle2,
+  Clock,
+  FileText,
+  Loader2,
+  Mail,
+  Plus,
+  TrendingUp,
+} from "lucide-react";
 
-const stats = [
-  {
-    title: "Total Resumes",
-    value: mockResumes.length,
-    icon: FileText,
-    color: "text-tier-pro",
-    bgColor: "bg-tier-pro/10",
-  },
-  {
-    title: "Companies",
-    value: mockCompanies.length,
-    icon: Building2,
-    color: "text-tier-premium",
-    bgColor: "bg-tier-premium/10",
-  },
-  {
-    title: "Emails Sent",
-    value: mockEmails.filter(e => e.status === 'sent' || e.status === 'delivered').length,
-    icon: Mail,
-    color: "text-status-success",
-    bgColor: "bg-status-success/10",
-  },
-  {
-    title: "Scheduled",
-    value: mockEmails.filter(e => e.status === 'scheduled').length,
-    icon: Clock,
-    color: "text-status-warning",
-    bgColor: "bg-status-warning/10",
-  },
-];
-
-const getStatusIcon = (status: string) => {
-  switch (status) {
-    case 'delivered':
-    case 'sent':
-      return <CheckCircle2 className="h-4 w-4 text-status-success" />;
-    case 'scheduled':
-      return <Clock className="h-4 w-4 text-status-warning" />;
-    case 'failed':
-      return <AlertCircle className="h-4 w-4 text-status-error" />;
-    default:
-      return <Clock className="h-4 w-4 text-muted-foreground" />;
+const toUiTime = (value: string): string => {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
   }
+  return formatDistanceToNow(date);
 };
 
 export default function Dashboard() {
   const { user } = useAuth();
-  const displayName = user?.name?.split(' ')[0] || 'User';
+  const displayName = user?.name?.split(" ")[0] || "User";
+
+  const profileQuery = useQuery({
+    queryKey: ["dashboard-profile"],
+    queryFn: dashboardApi.getCurrentUser,
+  });
+
+  const usageQuery = useQuery({
+    queryKey: ["dashboard-usage"],
+    queryFn: dashboardApi.getPlanUsage,
+  });
+
+  const resumesQuery = useQuery({
+    queryKey: ["dashboard-recent-resumes"],
+    queryFn: () => dashboardApi.listRecentResumes(),
+  });
+
+  const exportMetricsQuery = useQuery({
+    queryKey: ["dashboard-export-metrics"],
+    queryFn: () => dashboardApi.getExportMetrics(24),
+  });
+
+  const isLoading =
+    profileQuery.isLoading ||
+    usageQuery.isLoading ||
+    resumesQuery.isLoading ||
+    exportMetricsQuery.isLoading;
+
+  const errorMessage = useMemo(() => {
+    const errors = [profileQuery.error, usageQuery.error, resumesQuery.error, exportMetricsQuery.error];
+    const apiError = errors.find((error) => error instanceof ApiError) as ApiError | undefined;
+    if (apiError) {
+      return apiError.message;
+    }
+    const anyError = errors.find(Boolean);
+    if (anyError instanceof Error) {
+      return anyError.message;
+    }
+    return null;
+  }, [exportMetricsQuery.error, profileQuery.error, resumesQuery.error, usageQuery.error]);
+
+  if (isLoading) {
+    return (
+      <DashboardLayout>
+        <div className="min-h-[40vh] flex items-center justify-center">
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
+      </DashboardLayout>
+    );
+  }
+
+  if (errorMessage) {
+    return (
+      <DashboardLayout>
+        <Card>
+          <CardContent className="py-10 text-center space-y-3">
+            <p className="text-sm text-destructive">{errorMessage}</p>
+            <Button
+              variant="outline"
+              onClick={() => {
+                void profileQuery.refetch();
+                void usageQuery.refetch();
+                void resumesQuery.refetch();
+                void exportMetricsQuery.refetch();
+              }}
+            >
+              Retry
+            </Button>
+          </CardContent>
+        </Card>
+      </DashboardLayout>
+    );
+  }
+
+  const recentResumes = (resumesQuery.data ?? [])
+    .slice()
+    .sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt))
+    .slice(0, 4);
+
+  const usage = usageQuery.data;
+  const metrics = exportMetricsQuery.data;
+  const planName = profileQuery.data?.plan?.name ?? usage?.plan?.name ?? "Plan";
+
+  const stats = [
+    {
+      title: "Total Resumes",
+      value: usage?.usage.resumesUsed ?? recentResumes.length,
+      icon: FileText,
+      color: "text-tier-pro",
+      bgColor: "bg-tier-pro/10",
+    },
+    {
+      title: "Daily Exports Used",
+      value: usage?.usage.dailyExportsUsed ?? 0,
+      icon: Mail,
+      color: "text-status-success",
+      bgColor: "bg-status-success/10",
+    },
+    {
+      title: "PDF Processed (24h)",
+      value: metrics?.counters.pdfProcessed ?? 0,
+      icon: CheckCircle2,
+      color: "text-status-success",
+      bgColor: "bg-status-success/10",
+    },
+    {
+      title: "PDF Failed (24h)",
+      value: metrics?.counters.pdfFailed ?? 0,
+      icon: AlertCircle,
+      color: "text-status-error",
+      bgColor: "bg-status-error/10",
+    },
+  ];
+
+  const activities = [
+    {
+      id: "plan",
+      description: `Current plan: ${planName}`,
+      ageLabel: "now",
+    },
+    {
+      id: "exports",
+      description: `Export emails sent (24h): ${metrics?.counters.emailSent ?? 0}`,
+      ageLabel: "now",
+    },
+    ...recentResumes.slice(0, 3).map((resume) => ({
+      id: resume.id,
+      description: `Resume updated: ${resume.name}`,
+      ageLabel: `${toUiTime(resume.updatedAt)} ago`,
+    })),
+  ];
 
   return (
     <DashboardLayout>
       <div className="space-y-8">
-        {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
-            <h1 className="font-display text-3xl font-bold text-foreground">
-              Welcome back, {displayName}
-            </h1>
-            <p className="text-muted-foreground mt-1">
-              Here's what's happening with your job search.
-            </p>
+            <h1 className="font-display text-3xl font-bold text-foreground">Welcome back, {displayName}</h1>
+            <p className="text-muted-foreground mt-1">Here is your real-time resume activity.</p>
           </div>
           <Button variant="hero" asChild>
             <Link to="/resumes/new">
@@ -90,10 +182,9 @@ export default function Dashboard() {
           </Button>
         </div>
 
-        {/* Stats Grid */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {stats.map((stat) => (
-            <Card key={stat.title} variant="default">
+            <Card key={stat.title}>
               <CardContent className="p-6">
                 <div className="flex items-center justify-between">
                   <div>
@@ -109,7 +200,6 @@ export default function Dashboard() {
           ))}
         </div>
 
-        {/* Analytics Section */}
         <div>
           <div className="flex items-center gap-2 mb-4">
             <BarChart3 className="h-5 w-5 text-primary" />
@@ -118,14 +208,12 @@ export default function Dashboard() {
           <AnalyticsCharts />
         </div>
 
-        {/* Main Content Grid */}
         <div className="grid lg:grid-cols-3 gap-6">
-          {/* Recent Resumes */}
-          <Card variant="default" className="lg:col-span-2">
+          <Card className="lg:col-span-2">
             <CardHeader className="flex flex-row items-center justify-between">
               <div>
                 <CardTitle>Recent Resumes</CardTitle>
-                <CardDescription>Your latest resume drafts</CardDescription>
+                <CardDescription>Your latest server-synced resumes</CardDescription>
               </div>
               <Button variant="ghost" size="sm" asChild>
                 <Link to="/resumes">
@@ -135,7 +223,10 @@ export default function Dashboard() {
             </CardHeader>
             <CardContent>
               <div className="space-y-4">
-                {mockResumes.slice(0, 3).map((resume) => (
+                {recentResumes.length === 0 && (
+                  <p className="text-sm text-muted-foreground">No resumes yet. Create your first one.</p>
+                )}
+                {recentResumes.map((resume) => (
                   <div
                     key={resume.id}
                     className="flex items-center justify-between p-4 rounded-xl border border-border hover:bg-secondary/50 transition-colors"
@@ -145,37 +236,34 @@ export default function Dashboard() {
                         <FileText className="h-5 w-5 text-muted-foreground" />
                       </div>
                       <div>
-                        <p className="font-medium">{resume.title}</p>
-                        <p className="text-sm text-muted-foreground">
-                          Updated {formatDistanceToNow(resume.updatedAt)} ago
-                        </p>
+                        <p className="font-medium">{resume.name}</p>
+                        <p className="text-sm text-muted-foreground">Updated {toUiTime(resume.updatedAt)} ago</p>
                       </div>
                     </div>
-                    <Badge variant={resume.tier}>{resume.tier}</Badge>
+                    <Badge variant={resume.isDefault ? "secondary" : "outline"}>
+                      {resume.isDefault ? "Default" : "Resume"}
+                    </Badge>
                   </div>
                 ))}
               </div>
             </CardContent>
           </Card>
 
-          {/* Activity Feed */}
-          <Card variant="default">
+          <Card>
             <CardHeader>
               <CardTitle>Recent Activity</CardTitle>
-              <CardDescription>Your latest actions</CardDescription>
+              <CardDescription>Based on live account data</CardDescription>
             </CardHeader>
             <CardContent>
               <div className="space-y-4">
-                {mockActivities.slice(0, 5).map((activity) => (
+                {activities.map((activity) => (
                   <div key={activity.id} className="flex items-start gap-3">
                     <div className="h-8 w-8 rounded-full bg-secondary flex items-center justify-center shrink-0 mt-0.5">
                       <TrendingUp className="h-4 w-4 text-muted-foreground" />
                     </div>
                     <div>
                       <p className="text-sm">{activity.description}</p>
-                      <p className="text-xs text-muted-foreground mt-1">
-                        {formatDistanceToNow(activity.createdAt)} ago
-                      </p>
+                      <p className="text-xs text-muted-foreground mt-1">{activity.ageLabel}</p>
                     </div>
                   </div>
                 ))}
@@ -184,48 +272,48 @@ export default function Dashboard() {
           </Card>
         </div>
 
-        {/* Scheduled Emails */}
-        <Card variant="default">
+        <Card>
           <CardHeader className="flex flex-row items-center justify-between">
             <div>
-              <CardTitle>Scheduled Emails</CardTitle>
-              <CardDescription>Upcoming resume submissions</CardDescription>
+              <CardTitle>Export Pipeline (24h)</CardTitle>
+              <CardDescription>Worker results for PDF and email operations</CardDescription>
             </div>
             <Button variant="ghost" size="sm" asChild>
-              <Link to="/emails">
-                View All <ArrowRight className="ml-1 h-4 w-4" />
+              <Link to="/resume-analytics">
+                View Analytics <ArrowRight className="ml-1 h-4 w-4" />
               </Link>
             </Button>
           </CardHeader>
           <CardContent>
-            <div className="grid md:grid-cols-3 gap-4">
-              {mockEmails.slice(0, 3).map((email) => {
-                const resume = mockResumes.find(r => r.id === email.resumeId);
-                const company = mockCompanies.find(c => c.id === email.companyId);
-                return (
-                  <div
-                    key={email.id}
-                    className="p-4 rounded-xl border border-border"
-                  >
-                    <div className="flex items-center gap-2 mb-2">
-                      {getStatusIcon(email.status)}
-                      <Badge 
-                        variant={
-                          email.status === 'delivered' || email.status === 'sent' ? 'success' :
-                          email.status === 'scheduled' ? 'warning' : 'error'
-                        }
-                      >
-                        {email.status}
-                      </Badge>
-                    </div>
-                    <p className="font-medium">{company?.name}</p>
-                    <p className="text-sm text-muted-foreground">{resume?.title}</p>
-                    <p className="text-xs text-muted-foreground mt-2">
-                      {email.scheduledFor.toLocaleDateString()} at {email.scheduledFor.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                    </p>
-                  </div>
-                );
-              })}
+            <div className="grid md:grid-cols-4 gap-4">
+              <div className="p-4 rounded-xl border border-border">
+                <div className="flex items-center gap-2 mb-2">
+                  <CheckCircle2 className="h-4 w-4 text-status-success" />
+                  <Badge variant="success">PDF Processed</Badge>
+                </div>
+                <p className="font-medium text-2xl">{metrics?.counters.pdfProcessed ?? 0}</p>
+              </div>
+              <div className="p-4 rounded-xl border border-border">
+                <div className="flex items-center gap-2 mb-2">
+                  <AlertCircle className="h-4 w-4 text-status-error" />
+                  <Badge variant="error">PDF Failed</Badge>
+                </div>
+                <p className="font-medium text-2xl">{metrics?.counters.pdfFailed ?? 0}</p>
+              </div>
+              <div className="p-4 rounded-xl border border-border">
+                <div className="flex items-center gap-2 mb-2">
+                  <Mail className="h-4 w-4 text-status-success" />
+                  <Badge variant="success">Email Sent</Badge>
+                </div>
+                <p className="font-medium text-2xl">{metrics?.counters.emailSent ?? 0}</p>
+              </div>
+              <div className="p-4 rounded-xl border border-border">
+                <div className="flex items-center gap-2 mb-2">
+                  <Clock className="h-4 w-4 text-status-warning" />
+                  <Badge variant="warning">Email Failed</Badge>
+                </div>
+                <p className="font-medium text-2xl">{metrics?.counters.emailFailed ?? 0}</p>
+              </div>
             </div>
           </CardContent>
         </Card>
