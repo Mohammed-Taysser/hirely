@@ -64,6 +64,163 @@ const renderExperience = (
     })
     .join("\n");
 
+const renderEducation = (
+  viewModel: ResumeViewModel,
+  separator: string,
+): string =>
+  viewModel.sections
+    .filter((section) => section.type === "education")
+    .map((section) => {
+      const dates = [section.startDateLabel, section.endDateLabel]
+        .filter(Boolean)
+        .join(separator);
+      const degree = [section.degree, section.field].filter(Boolean).join(" • ");
+
+      return `
+      <article class="experience-item">
+        <div class="experience-top">
+          <h3>${escapeHtml(degree || section.degree)}</h3>
+          ${dates ? `<span class="experience-dates">${escapeHtml(dates)}</span>` : ""}
+        </div>
+        <div class="experience-company">${escapeHtml(section.institution)}</div>
+      </article>`;
+    })
+    .join("\n");
+
+const renderProjects = (
+  viewModel: ResumeViewModel,
+  separator: string,
+): string =>
+  viewModel.sections
+    .filter((section) => section.type === "project")
+    .map((section) => {
+      const dates = [section.startDateLabel, section.endDateLabel]
+        .filter(Boolean)
+        .join(separator);
+
+      return `
+      <article class="experience-item">
+        <div class="experience-top">
+          <h3>${escapeHtml(section.name)}</h3>
+          ${dates ? `<span class="experience-dates">${escapeHtml(dates)}</span>` : ""}
+        </div>
+        ${
+          section.summary
+            ? `<div class="experience-company">${escapeHtml(section.summary)}</div>`
+            : ""
+        }
+      </article>`;
+    })
+    .join("\n");
+
+const renderSkills = (viewModel: ResumeViewModel): string => {
+  const skills = viewModel.sections
+    .filter((section) => section.type === "skills")
+    .flatMap((section) => section.items);
+
+  if (skills.length === 0) {
+    return "";
+  }
+
+  return `<p class="summary-text">${escapeHtml(skills.join(" • "))}</p>`;
+};
+
+const renderCertifications = (
+  viewModel: ResumeViewModel,
+  separator: string,
+): string =>
+  viewModel.sections
+    .filter((section) => section.type === "certification")
+    .map((section) => {
+      const dates = [section.dateLabel, section.expiryDateLabel]
+        .filter(Boolean)
+        .join(separator);
+      const issuer = section.issuer ? ` • ${section.issuer}` : "";
+      const credentialId = section.credentialId ? ` (${section.credentialId})` : "";
+      return `<p class="summary-text">${escapeHtml(`${section.name}${issuer}${credentialId}`)}${
+        dates ? ` • ${escapeHtml(dates)}` : ""
+      }</p>`;
+    })
+    .join("\n");
+
+const renderCourses = (
+  viewModel: ResumeViewModel,
+): string =>
+  viewModel.sections
+    .filter((section) => section.type === "course")
+    .map((section) => {
+      const provider = section.provider ? ` • ${section.provider}` : "";
+      const completion = section.completionDateLabel ? ` • ${section.completionDateLabel}` : "";
+      const skills = section.skills.length > 0 ? ` • ${section.skills.join(", ")}` : "";
+      return `<p class="summary-text">${escapeHtml(`${section.name}${provider}${completion}${skills}`)}</p>`;
+    })
+    .join("\n");
+
+const renderLanguages = (viewModel: ResumeViewModel): string =>
+  viewModel.sections
+    .filter((section) => section.type === "language")
+    .map((section) => {
+      const proficiency = section.proficiency ? ` (${section.proficiency})` : "";
+      return `<p class="summary-text">${escapeHtml(`${section.language}${proficiency}`)}</p>`;
+    })
+    .join("\n");
+
+const renderVolunteering = (
+  viewModel: ResumeViewModel,
+  separator: string,
+): string =>
+  viewModel.sections
+    .filter((section) => section.type === "volunteer")
+    .map((section) => {
+      const dates = [section.startDateLabel, section.endDateLabel]
+        .filter(Boolean)
+        .join(separator);
+      const title = [section.role, section.organization].filter(Boolean).join(" @ ");
+      const cause = section.cause ? ` • ${section.cause}` : "";
+      const description = section.description ? ` • ${section.description}` : "";
+      return `<p class="summary-text">${escapeHtml(`${title}${cause}${description}`)}${
+        dates ? ` • ${escapeHtml(dates)}` : ""
+      }</p>`;
+    })
+    .join("\n");
+
+const renderPublications = (viewModel: ResumeViewModel): string =>
+  viewModel.sections
+    .filter((section) => section.type === "publication")
+    .map((section) => {
+      const meta = [section.publisher, section.dateLabel, section.kind].filter(Boolean).join(" • ");
+      const aux = [section.authors, section.doi, section.url].filter(Boolean).join(" • ");
+      const description = section.description ? ` • ${section.description}` : "";
+      return `<p class="summary-text">${escapeHtml(section.title)}${
+        meta ? ` • ${escapeHtml(meta)}` : ""
+      }${aux ? ` • ${escapeHtml(aux)}` : ""}${escapeHtml(description)}</p>`;
+    })
+    .join("\n");
+
+const renderReferences = (viewModel: ResumeViewModel): string =>
+  viewModel.sections
+    .filter((section) => section.type === "reference")
+    .map((section) => {
+      const line = [section.title, section.company, section.relationship].filter(Boolean).join(" • ");
+      const contacts = [section.email, section.phone, section.linkedin].filter(Boolean).join(" • ");
+      return `<p class="summary-text">${escapeHtml(section.name)}${
+        line ? ` • ${escapeHtml(line)}` : ""
+      }${contacts ? ` • ${escapeHtml(contacts)}` : ""}</p>`;
+    })
+    .join("\n");
+
+const renderAwards = (viewModel: ResumeViewModel): string =>
+  viewModel.sections
+    .filter((section) => section.type === "award")
+    .map((section) => {
+      const meta = [section.issuer, section.dateLabel].filter(Boolean).join(" • ");
+      const aux = [section.description, section.url].filter(Boolean).join(" • ");
+      return `<p class="summary-text">${escapeHtml(section.title)}${
+        meta ? ` • ${escapeHtml(meta)}` : ""
+      }${aux ? ` • ${escapeHtml(aux)}` : ""}</p>`;
+    })
+    .join("\n");
+
 export const createStyledTemplate = (
   config: StyledTemplateConfig,
 ): TemplateDefinition => ({
@@ -79,6 +236,28 @@ export const createStyledTemplate = (
       viewModel,
       config.dateSeparator ?? " - ",
     );
+    const educationBlocks = renderEducation(
+      viewModel,
+      config.dateSeparator ?? " - ",
+    );
+    const projectBlocks = renderProjects(
+      viewModel,
+      config.dateSeparator ?? " - ",
+    );
+    const skillsBlock = renderSkills(viewModel);
+    const certificationsBlock = renderCertifications(
+      viewModel,
+      config.dateSeparator ?? " - ",
+    );
+    const coursesBlock = renderCourses(viewModel);
+    const languagesBlock = renderLanguages(viewModel);
+    const volunteerBlock = renderVolunteering(
+      viewModel,
+      config.dateSeparator ?? " - ",
+    );
+    const publicationsBlock = renderPublications(viewModel);
+    const referencesBlock = renderReferences(viewModel);
+    const awardsBlock = renderAwards(viewModel);
 
     return `<!doctype html>
 <html lang="${meta.language ?? "en"}">
@@ -206,10 +385,99 @@ export const createStyledTemplate = (
       </section>`
           : ""
       }
+
+      ${
+        educationBlocks
+          ? `<section class="section">
+        <h2 class="section-title">Education</h2>
+        ${educationBlocks}
+      </section>`
+          : ""
+      }
+
+      ${
+        projectBlocks
+          ? `<section class="section">
+        <h2 class="section-title">Projects</h2>
+        ${projectBlocks}
+      </section>`
+          : ""
+      }
+
+      ${
+        skillsBlock
+          ? `<section class="section">
+        <h2 class="section-title">Skills</h2>
+        ${skillsBlock}
+      </section>`
+          : ""
+      }
+
+      ${
+        certificationsBlock
+          ? `<section class="section">
+        <h2 class="section-title">Certifications</h2>
+        ${certificationsBlock}
+      </section>`
+          : ""
+      }
+
+      ${
+        coursesBlock
+          ? `<section class="section">
+        <h2 class="section-title">Courses</h2>
+        ${coursesBlock}
+      </section>`
+          : ""
+      }
+
+      ${
+        languagesBlock
+          ? `<section class="section">
+        <h2 class="section-title">Languages</h2>
+        ${languagesBlock}
+      </section>`
+          : ""
+      }
+
+      ${
+        volunteerBlock
+          ? `<section class="section">
+        <h2 class="section-title">Volunteer</h2>
+        ${volunteerBlock}
+      </section>`
+          : ""
+      }
+
+      ${
+        publicationsBlock
+          ? `<section class="section">
+        <h2 class="section-title">Publications</h2>
+        ${publicationsBlock}
+      </section>`
+          : ""
+      }
+
+      ${
+        referencesBlock
+          ? `<section class="section">
+        <h2 class="section-title">References</h2>
+        ${referencesBlock}
+      </section>`
+          : ""
+      }
+
+      ${
+        awardsBlock
+          ? `<section class="section">
+        <h2 class="section-title">Awards</h2>
+        ${awardsBlock}
+      </section>`
+          : ""
+      }
     </section>
   </main>
 </body>
 </html>`;
   },
 });
-

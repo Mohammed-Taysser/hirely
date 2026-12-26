@@ -1,4 +1,17 @@
 import type { TemplateDefinition, TemplateThemeConfig } from "../types";
+import {
+  awardLines,
+  certificationLines,
+  courseLines,
+  escapeHtml,
+  languageLines,
+  projectLines,
+  publicationLines,
+  referenceLines,
+  renderSectionLines,
+  skillsLines,
+  volunteerLines,
+} from "./section-lines";
 
 const defaultTheme: TemplateThemeConfig = {
   primaryColor: "#1F2937",
@@ -6,14 +19,6 @@ const defaultTheme: TemplateThemeConfig = {
   fontFamily: "'Cormorant Garamond', Georgia, serif",
   fontSize: "13px",
 };
-
-const escapeHtml = (value: string) =>
-  value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 
 export const elegantTemplate: TemplateDefinition = {
   id: "elegant",
@@ -43,6 +48,32 @@ export const elegantTemplate: TemplateDefinition = {
         </article>`;
       })
       .join("\n");
+
+    const educationBlocks = sections
+      .filter((s) => s.type === "education")
+      .map((s) => {
+        const degree = [s.degree, s.field].filter(Boolean).join(" • ");
+        const dates = [s.startDateLabel, s.endDateLabel].filter(Boolean).join(" — ");
+        return `
+        <article class="experience-item">
+          <div class="experience-top">
+            <h3>${escapeHtml(degree || s.degree)}</h3>
+            ${dates ? `<span>${escapeHtml(dates)}</span>` : ""}
+          </div>
+          <div class="experience-company">${escapeHtml(s.institution)}</div>
+        </article>`;
+      })
+      .join("\n");
+
+    const projectBlocks = renderSectionLines(projectLines(viewModel, " — "));
+    const skillsBlock = renderSectionLines(skillsLines(viewModel));
+    const certificationsBlock = renderSectionLines(certificationLines(viewModel, " — "));
+    const coursesBlock = renderSectionLines(courseLines(viewModel));
+    const languagesBlock = renderSectionLines(languageLines(viewModel));
+    const volunteerBlock = renderSectionLines(volunteerLines(viewModel, " — "));
+    const publicationsBlock = renderSectionLines(publicationLines(viewModel));
+    const referencesBlock = renderSectionLines(referenceLines(viewModel));
+    const awardsBlock = renderSectionLines(awardLines(viewModel));
 
     return `<!doctype html>
 <html lang="${meta.language ?? "en"}">
@@ -131,9 +162,98 @@ export const elegantTemplate: TemplateDefinition = {
     </section>`
         : ""
     }
+
+    ${
+      educationBlocks
+        ? `<section class="section">
+      <h2 class="section-title">Education</h2>
+      ${educationBlocks}
+    </section>`
+        : ""
+    }
+
+    ${
+      projectBlocks
+        ? `<section class="section">
+      <h2 class="section-title">Projects</h2>
+      ${projectBlocks}
+    </section>`
+        : ""
+    }
+
+    ${
+      skillsBlock
+        ? `<section class="section">
+      <h2 class="section-title">Skills</h2>
+      ${skillsBlock}
+    </section>`
+        : ""
+    }
+
+    ${
+      certificationsBlock
+        ? `<section class="section">
+      <h2 class="section-title">Certifications</h2>
+      ${certificationsBlock}
+    </section>`
+        : ""
+    }
+
+    ${
+      coursesBlock
+        ? `<section class="section">
+      <h2 class="section-title">Courses</h2>
+      ${coursesBlock}
+    </section>`
+        : ""
+    }
+
+    ${
+      languagesBlock
+        ? `<section class="section">
+      <h2 class="section-title">Languages</h2>
+      ${languagesBlock}
+    </section>`
+        : ""
+    }
+
+    ${
+      volunteerBlock
+        ? `<section class="section">
+      <h2 class="section-title">Volunteer</h2>
+      ${volunteerBlock}
+    </section>`
+        : ""
+    }
+
+    ${
+      publicationsBlock
+        ? `<section class="section">
+      <h2 class="section-title">Publications</h2>
+      ${publicationsBlock}
+    </section>`
+        : ""
+    }
+
+    ${
+      referencesBlock
+        ? `<section class="section">
+      <h2 class="section-title">References</h2>
+      ${referencesBlock}
+    </section>`
+        : ""
+    }
+
+    ${
+      awardsBlock
+        ? `<section class="section">
+      <h2 class="section-title">Awards</h2>
+      ${awardsBlock}
+    </section>`
+        : ""
+    }
   </div>
 </body>
 </html>`;
   },
 };
-

@@ -1,4 +1,17 @@
 import type { TemplateDefinition, TemplateThemeConfig } from "../types";
+import {
+  awardLines,
+  certificationLines,
+  courseLines,
+  escapeHtml,
+  languageLines,
+  projectLines,
+  publicationLines,
+  referenceLines,
+  renderSectionLines,
+  skillsLines,
+  volunteerLines,
+} from "./section-lines";
 
 const defaultTheme: TemplateThemeConfig = {
   primaryColor: "#1F2937",
@@ -15,14 +28,6 @@ export const modernTemplate: TemplateDefinition = {
   defaultThemeConfig: defaultTheme,
   renderHtml(viewModel, theme = defaultTheme) {
     const { meta, sections } = viewModel;
-
-    const escapeHtml = (value: string) =>
-      value
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
 
     const summaryBlocks = sections
       .filter((s) => s.type === "summary")
@@ -47,6 +52,32 @@ export const modernTemplate: TemplateDefinition = {
         </div>`;
       })
       .join("\n");
+
+    const educationBlocks = sections
+      .filter((s) => s.type === "education")
+      .map((s) => {
+        const degree = [s.degree, s.field].filter(Boolean).join(" • ");
+        const dates = [s.startDateLabel, s.endDateLabel].filter(Boolean).join(" - ");
+        return `
+        <div class="experience-item">
+          <div class="experience-header">
+            <h3>${escapeHtml(degree || s.degree)}</h3>
+            ${dates ? `<span class="dates">${escapeHtml(dates)}</span>` : ""}
+          </div>
+          <div class="company">${escapeHtml(s.institution)}</div>
+        </div>`;
+      })
+      .join("\n");
+
+    const projectBlocks = renderSectionLines(projectLines(viewModel), "company");
+    const skillsBlock = renderSectionLines(skillsLines(viewModel));
+    const certificationsBlock = renderSectionLines(certificationLines(viewModel));
+    const coursesBlock = renderSectionLines(courseLines(viewModel));
+    const languagesBlock = renderSectionLines(languageLines(viewModel));
+    const volunteerBlock = renderSectionLines(volunteerLines(viewModel));
+    const publicationsBlock = renderSectionLines(publicationLines(viewModel));
+    const referencesBlock = renderSectionLines(referenceLines(viewModel));
+    const awardsBlock = renderSectionLines(awardLines(viewModel));
 
     return `<!doctype html>
 <html lang="${meta.language ?? "en"}">
@@ -161,6 +192,96 @@ export const modernTemplate: TemplateDefinition = {
           ? `<section style="margin-top: 32px;">
         <div class="section-title">Work Experience</div>
         ${experienceBlocks}
+      </section>`
+          : ""
+      }
+
+      ${
+        educationBlocks
+          ? `<section style="margin-top: 32px;">
+        <div class="section-title">Education</div>
+        ${educationBlocks}
+      </section>`
+          : ""
+      }
+
+      ${
+        projectBlocks
+          ? `<section style="margin-top: 32px;">
+        <div class="section-title">Projects</div>
+        ${projectBlocks}
+      </section>`
+          : ""
+      }
+
+      ${
+        skillsBlock
+          ? `<section style="margin-top: 32px;">
+        <div class="section-title">Skills</div>
+        ${skillsBlock}
+      </section>`
+          : ""
+      }
+
+      ${
+        certificationsBlock
+          ? `<section style="margin-top: 32px;">
+        <div class="section-title">Certifications</div>
+        ${certificationsBlock}
+      </section>`
+          : ""
+      }
+
+      ${
+        coursesBlock
+          ? `<section style="margin-top: 32px;">
+        <div class="section-title">Courses</div>
+        ${coursesBlock}
+      </section>`
+          : ""
+      }
+
+      ${
+        languagesBlock
+          ? `<section style="margin-top: 32px;">
+        <div class="section-title">Languages</div>
+        ${languagesBlock}
+      </section>`
+          : ""
+      }
+
+      ${
+        volunteerBlock
+          ? `<section style="margin-top: 32px;">
+        <div class="section-title">Volunteer</div>
+        ${volunteerBlock}
+      </section>`
+          : ""
+      }
+
+      ${
+        publicationsBlock
+          ? `<section style="margin-top: 32px;">
+        <div class="section-title">Publications</div>
+        ${publicationsBlock}
+      </section>`
+          : ""
+      }
+
+      ${
+        referencesBlock
+          ? `<section style="margin-top: 32px;">
+        <div class="section-title">References</div>
+        ${referencesBlock}
+      </section>`
+          : ""
+      }
+
+      ${
+        awardsBlock
+          ? `<section style="margin-top: 32px;">
+        <div class="section-title">Awards</div>
+        ${awardsBlock}
       </section>`
           : ""
       }
