@@ -1,113 +1,119 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
+
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
+import { TemplatePreviewCard } from "@/components/templates/TemplatePreviewCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { resumeTemplates, ResumeTemplate } from "@/data/resumeTemplates";
-import { TemplatePreviewCard } from "@/components/templates/TemplatePreviewCard";
+import type { ResumeTemplate } from "@/data/resumeTemplates";
 import { useFavoriteTemplates } from "@/hooks/useFavoriteTemplates";
-import {
-  Search,
-  FileText,
-  LayoutGrid,
-  List,
-  Sparkles,
-  Heart,
-} from "lucide-react";
-import { toast } from "sonner";
+import { ApiError } from "@/lib/api/http";
+import { templatesApi } from "@/lib/api/templates.api";
+import { mapTemplateDtoToUiTemplate } from "@/lib/templates/template-presenter";
+import { useQuery } from "@tanstack/react-query";
+import { FileText, Heart, LayoutGrid, List, Loader2, Search, Sparkles } from "lucide-react";
 
-const tierOrder: Record<string, number> = {
-  free: 0,
-  pro: 1,
-  premium: 2,
-};
-
-// Categorize templates
 const categories = {
   all: "All Templates",
   favorites: "Favorites",
-  professional: "Professional",
-  creative: "Creative",
-  academic: "Academic",
-  minimal: "Minimal",
-};
-
-const templateCategories: Record<string, string[]> = {
-  professional: ["tech-professional", "business-executive", "complete-professional"],
-  creative: ["creative-designer", "modern-coral", "rose-elegant"],
-  academic: ["academic", "researcher"],
-  minimal: ["blank", "minimalist", "nordic-frost", "midnight-dark"],
 };
 
 export default function Templates() {
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState("");
-  const [tierFilter, setTierFilter] = useState<string>("all");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const { favorites, isFavorite, toggleFavorite } = useFavoriteTemplates();
-  const currentTier = "free"; // This would come from user context
 
-  const canAccessTemplate = (templateTier: string) => {
-    return tierOrder[templateTier] <= tierOrder[currentTier];
-  };
-
-  const getTemplateCategory = (templateId: string): string => {
-    for (const [category, ids] of Object.entries(templateCategories)) {
-      if (ids.includes(templateId)) return category;
-    }
-    return "professional";
-  };
-
-  const filteredTemplates = resumeTemplates.filter((template) => {
-    const matchesSearch =
-      template.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      template.description.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesTier = tierFilter === "all" || template.tier === tierFilter;
-    const matchesCategory =
-      categoryFilter === "all" ||
-      categoryFilter === "favorites" ? isFavorite(template.id) :
-      getTemplateCategory(template.id) === categoryFilter;
-    
-    // Special handling for favorites tab
-    if (categoryFilter === "favorites") {
-      return matchesSearch && matchesTier && isFavorite(template.id);
-    }
-    
-    return matchesSearch && matchesTier && matchesCategory;
+  const templatesQuery = useQuery({
+    queryKey: ["resume-templates-page"],
+    queryFn: async () => {
+      const templates = await templatesApi.listTemplates();
+      return templates.filter((template) => !template.isDeprecated).map(mapTemplateDtoToUiTemplate);
+    },
   });
 
+  const resumeTemplates = useMemo(() => templatesQuery.data ?? [], [templatesQuery.data]);
+
+  const filteredTemplates = useMemo(() => {
+    return resumeTemplates.filter((template) => {
+      const matchesSearch =
+        template.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        template.description.toLowerCase().includes(searchQuery.toLowerCase());
+
+      if (categoryFilter === "favorites") {
+        return matchesSearch && isFavorite(template.id);
+      }
+
+      return matchesSearch;
+    });
+  }, [categoryFilter, isFavorite, resumeTemplates, searchQuery]);
+
+  const templateStats = useMemo(() => {
+    const families = new Set(
+      resumeTemplates
+        .map((template) => template.metadata?.family)
+        .filter((family): family is string => typeof family === "string" && family.length > 0),
+    );
+    const averageSections =
+      resumeTemplates.length > 0
+        ? Math.round(
+            resumeTemplates.reduce((acc, template) => acc + template.sections.length, 0) /
+              resumeTemplates.length,
+          )
+        : 0;
+
+    return {
+      familyCount: families.size,
+      averageSections,
+      versionedCount: resumeTemplates.filter((template) => Boolean(template.version)).length,
+    };
+  }, [resumeTemplates]);
+
   const handleSelectTemplate = (template: ResumeTemplate) => {
-    if (!canAccessTemplate(template.tier)) {
-      toast.error(`Upgrade to ${template.tier.toUpperCase()} to use this template`);
-      return;
-    }
     navigate("/resumes/new", { state: { templateId: template.id } });
   };
 
-  // Group templates by tier for featured section
-  const featuredTemplates = resumeTemplates.filter(
-    (t) => t.tier === "free" && ["tech-professional", "minimalist"].includes(t.id)
-  );
+  if (templatesQuery.isLoading) {
+    return (
+      <DashboardLayout>
+        <div className="min-h-[40vh] flex items-center justify-center">
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
+      </DashboardLayout>
+    );
+  }
+
+  if (templatesQuery.isError) {
+    const message =
+      templatesQuery.error instanceof ApiError
+        ? templatesQuery.error.message
+        : "Failed to load templates";
+
+    return (
+      <DashboardLayout>
+        <div className="space-y-4">
+          <p className="text-sm text-destructive">{message}</p>
+          <Button variant="outline" onClick={() => templatesQuery.refetch()}>
+            Retry
+          </Button>
+        </div>
+      </DashboardLayout>
+    );
+  }
+
+  const featuredTemplates = resumeTemplates.slice(0, 2);
 
   return (
     <DashboardLayout>
       <div className="space-y-8">
-        {/* Header */}
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div>
             <h1 className="text-3xl font-display font-bold">Resume Templates</h1>
             <p className="text-muted-foreground mt-2">
-              Choose from professionally designed templates to create your perfect resume
+              Pick a backend-supported template and start editing.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -115,10 +121,18 @@ export default function Templates() {
               <Sparkles className="h-3.5 w-3.5 mr-1" />
               {resumeTemplates.length} Templates
             </Badge>
+            <Badge variant="outline" className="px-3 py-1">
+              {templateStats.familyCount} Families
+            </Badge>
+            <Badge variant="outline" className="px-3 py-1">
+              Avg {templateStats.averageSections} Sections
+            </Badge>
+            <Badge variant="outline" className="px-3 py-1">
+              {templateStats.versionedCount} Versioned
+            </Badge>
           </div>
         </div>
 
-        {/* Featured Templates */}
         <div className="bg-gradient-to-r from-primary/10 via-primary/5 to-transparent rounded-xl p-6">
           <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
             <Sparkles className="h-5 w-5 text-primary" />
@@ -129,7 +143,7 @@ export default function Templates() {
               <TemplatePreviewCard
                 key={template.id}
                 template={template}
-                isLocked={!canAccessTemplate(template.tier)}
+                isLocked={false}
                 onSelect={handleSelectTemplate}
                 isFavorite={isFavorite(template.id)}
                 onToggleFavorite={toggleFavorite}
@@ -138,29 +152,15 @@ export default function Templates() {
           </div>
         </div>
 
-        {/* Filters */}
         <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
-          <div className="flex flex-col sm:flex-row gap-4 flex-1">
-            <div className="relative flex-1 max-w-md">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="Search templates..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-10"
-              />
-            </div>
-            <Select value={tierFilter} onValueChange={setTierFilter}>
-              <SelectTrigger className="w-[150px]">
-                <SelectValue placeholder="Filter by tier" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Tiers</SelectItem>
-                <SelectItem value="free">Free</SelectItem>
-                <SelectItem value="pro">Pro</SelectItem>
-                <SelectItem value="premium">Premium</SelectItem>
-              </SelectContent>
-            </Select>
+          <div className="relative flex-1 max-w-md">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            <Input
+              placeholder="Search templates..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="pl-10"
+            />
           </div>
           <div className="flex items-center gap-2">
             <Button
@@ -180,7 +180,6 @@ export default function Templates() {
           </div>
         </div>
 
-        {/* Category Tabs */}
         <Tabs value={categoryFilter} onValueChange={setCategoryFilter}>
           <TabsList>
             {Object.entries(categories).map(([key, label]) => (
@@ -197,7 +196,6 @@ export default function Templates() {
           </TabsList>
 
           <TabsContent value={categoryFilter} className="mt-6">
-            {/* Templates Grid */}
             <div
               className={
                 viewMode === "grid"
@@ -209,7 +207,7 @@ export default function Templates() {
                 <TemplatePreviewCard
                   key={template.id}
                   template={template}
-                  isLocked={!canAccessTemplate(template.tier)}
+                  isLocked={false}
                   onSelect={handleSelectTemplate}
                   isFavorite={isFavorite(template.id)}
                   onToggleFavorite={toggleFavorite}
@@ -221,35 +219,11 @@ export default function Templates() {
               <div className="text-center py-12">
                 <FileText className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
                 <h3 className="text-lg font-medium">No templates found</h3>
-                <p className="text-muted-foreground mt-1">
-                  Try adjusting your search or filters
-                </p>
+                <p className="text-muted-foreground mt-1">Try adjusting your search.</p>
               </div>
             )}
           </TabsContent>
         </Tabs>
-
-        {/* Stats */}
-        <div className="grid grid-cols-3 gap-4 max-w-xl">
-          <div className="text-center p-4 bg-muted/50 rounded-lg">
-            <p className="text-2xl font-bold text-primary">
-              {resumeTemplates.filter((t) => t.tier === "free").length}
-            </p>
-            <p className="text-sm text-muted-foreground">Free Templates</p>
-          </div>
-          <div className="text-center p-4 bg-muted/50 rounded-lg">
-            <p className="text-2xl font-bold text-primary">
-              {resumeTemplates.filter((t) => t.tier === "pro").length}
-            </p>
-            <p className="text-sm text-muted-foreground">Pro Templates</p>
-          </div>
-          <div className="text-center p-4 bg-muted/50 rounded-lg">
-            <p className="text-2xl font-bold text-primary">
-              {resumeTemplates.filter((t) => t.tier === "premium").length}
-            </p>
-            <p className="text-sm text-muted-foreground">Premium Templates</p>
-          </div>
-        </div>
       </div>
     </DashboardLayout>
   );

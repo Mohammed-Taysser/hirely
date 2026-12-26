@@ -4,6 +4,7 @@ export interface ResumeTemplate {
   id: string;
   name: string;
   description: string;
+  version?: string;
   tier: "free" | "pro" | "premium";
   thumbnail: string;
   accentColor: string;
@@ -17,6 +18,11 @@ export interface ResumeTemplate {
     type: string;
     hasContent: boolean;
   }[];
+  metadata?: {
+    family: string;
+    layout: "single-column" | "two-column";
+    recommendedFor: string[];
+  };
 }
 
 // Section factory functions for creating empty or sample content
