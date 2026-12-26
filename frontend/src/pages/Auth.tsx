@@ -6,9 +6,8 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
-import { Mail, Lock, User, ArrowLeft, FileText, Loader2, Info } from "lucide-react";
+import { Mail, Lock, User, ArrowLeft, FileText, Loader2 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 
 export default function Auth() {
   const navigate = useNavigate();
@@ -37,7 +36,7 @@ export default function Auth() {
       toast.success("Welcome back!");
       navigate(from, { replace: true });
     } else {
-      toast.error(result.error || "Login failed");
+      toast.error(("error" in result && result.error) || "Login failed");
     }
   };
 
@@ -63,7 +62,7 @@ export default function Auth() {
       toast.success("Account created successfully!");
       navigate(from, { replace: true });
     } else {
-      toast.error(result.error || "Signup failed");
+      toast.error(("error" in result && result.error) || "Signup failed");
     }
   };
 
@@ -88,15 +87,6 @@ export default function Auth() {
           </div>
           <p className="text-muted-foreground">Build your perfect resume</p>
         </div>
-
-        <Alert className="mb-4 bg-primary/5 border-primary/20">
-          <Info className="h-4 w-4" />
-          <AlertDescription className="text-sm">
-            <strong>Demo accounts:</strong><br />
-            Super Admin: admin@example.com / admin123<br />
-            Regular User: user@example.com / user123
-          </AlertDescription>
-        </Alert>
 
         <Card className="shadow-xl border-border/50 backdrop-blur-sm">
           <Tabs defaultValue="login" className="w-full">

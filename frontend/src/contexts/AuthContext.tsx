@@ -1,4 +1,11 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+/* eslint-disable react-refresh/only-export-components */
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+
+import { loginApi, refreshTokenApi, registerApi } from '@/lib/api/auth.api';
+import { ApiError, configureApiAuth } from '@/lib/api/http';
+import type { UserDto } from '@/lib/api/users.api';
+import { getCurrentUserApi } from '@/lib/api/users.api';
 
 export type UserRole = 'user' | 'admin' | 'super-admin';
 export type UserTier = 'free' | 'pro' | 'premium';
@@ -11,12 +18,14 @@ export interface User {
   tier: UserTier;
 }
 
+type AuthResult = { success: true } | { success: false; error: string };
+
 interface AuthContextType {
   user: User | null;
   isAuthenticated: boolean;
   isLoading: boolean;
-  login: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
-  signup: (email: string, password: string, name: string) => Promise<{ success: boolean; error?: string }>;
+  login: (email: string, password: string) => Promise<AuthResult>;
+  signup: (email: string, password: string, name: string) => Promise<AuthResult>;
   logout: () => void;
   isSuperAdmin: () => boolean;
   isAdmin: () => boolean;
@@ -24,113 +33,162 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-// Demo users for testing - in production, this would be server-side
-const DEMO_USERS: Record<string, { password: string; user: User }> = {
-  'admin@example.com': {
-    password: 'admin123',
-    user: {
-      id: '1',
-      email: 'admin@example.com',
-      name: 'Super Admin',
-      role: 'super-admin',
-      tier: 'premium',
-    },
+const ACCESS_TOKEN_STORAGE_KEY = 'auth_access_token';
+const REFRESH_TOKEN_STORAGE_KEY = 'auth_refresh_token';
+
+const toRole = (value: unknown): UserRole => {
+  if (value === 'super-admin' || value === 'admin' || value === 'user') {
+    return value;
+  }
+  return 'user';
+};
+
+const toTier = (value: unknown): UserTier => {
+  const planCode = typeof value === 'string' ? value.trim().toUpperCase() : '';
+  if (planCode === 'PRO') {
+    return 'pro';
+  }
+  if (planCode === 'PLUS' || planCode === 'PREMIUM') {
+    return 'premium';
+  }
+  return 'free';
+};
+
+const toPlanCode = (source: unknown): string | undefined => {
+  if (!source || typeof source !== 'object') {
+    return undefined;
+  }
+
+  const directPlanCode = (source as { planCode?: unknown }).planCode;
+  if (typeof directPlanCode === 'string') {
+    return directPlanCode;
+  }
+
+  const plan = (source as { plan?: unknown }).plan;
+  if (!plan || typeof plan !== 'object') {
+    return undefined;
+  }
+
+  const nestedPlanCode = (plan as { code?: unknown }).code;
+  return typeof nestedPlanCode === 'string' ? nestedPlanCode : undefined;
+};
+
+const mapApiUserToAuthUser = (
+  input: Pick<UserDto, 'id' | 'name' | 'email'> & {
+    role?: unknown;
+    plan?: unknown;
+    planCode?: unknown;
   },
-  'user@example.com': {
-    password: 'user123',
-    user: {
-      id: '2',
-      email: 'user@example.com',
-      name: 'Regular User',
-      role: 'user',
-      tier: 'free',
-    },
-  },
-  'premium@example.com': {
-    password: 'premium123',
-    user: {
-      id: '3',
-      email: 'premium@example.com',
-      name: 'Premium User',
-      role: 'user',
-      tier: 'premium',
-    },
-  },
+): User => ({
+  id: input.id,
+  name: input.name,
+  email: input.email,
+  role: toRole(input.role),
+  tier: toTier(input.planCode ?? toPlanCode(input.plan)),
+});
+
+const toAuthFailure = (error: unknown): AuthResult => {
+  if (error instanceof ApiError) {
+    return { success: false, error: error.message };
+  }
+  if (error instanceof Error && error.message) {
+    return { success: false, error: error.message };
+  }
+  return { success: false, error: 'Authentication failed' };
 };
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const accessTokenRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    // Check for existing session on mount
-    const storedUser = localStorage.getItem('auth_user');
-    if (storedUser) {
-      try {
-        setUser(JSON.parse(storedUser));
-      } catch {
-        localStorage.removeItem('auth_user');
-      }
-    }
-    setIsLoading(false);
-  }, []);
-
-  const login = async (email: string, password: string): Promise<{ success: boolean; error?: string }> => {
-    // Simulate API delay
-    await new Promise((resolve) => setTimeout(resolve, 800));
-
-    const demoUser = DEMO_USERS[email.toLowerCase()];
-    if (demoUser && demoUser.password === password) {
-      setUser(demoUser.user);
-      localStorage.setItem('auth_user', JSON.stringify(demoUser.user));
-      return { success: true };
-    }
-
-    // For demo, allow any login with specific role based on email pattern
-    if (password.length >= 6) {
-      const newUser: User = {
-        id: crypto.randomUUID(),
-        email,
-        name: email.split('@')[0],
-        role: 'user',
-        tier: 'free',
-      };
-      setUser(newUser);
-      localStorage.setItem('auth_user', JSON.stringify(newUser));
-      return { success: true };
-    }
-
-    return { success: false, error: 'Invalid email or password' };
+  const setTokens = (accessToken: string, refreshToken: string) => {
+    accessTokenRef.current = accessToken;
+    localStorage.setItem(ACCESS_TOKEN_STORAGE_KEY, accessToken);
+    localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, refreshToken);
   };
 
-  const signup = async (email: string, password: string, name: string): Promise<{ success: boolean; error?: string }> => {
-    // Simulate API delay
-    await new Promise((resolve) => setTimeout(resolve, 800));
+  const clearSession = () => {
+    accessTokenRef.current = null;
+    setUser(null);
+    localStorage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
+    localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
+  };
 
-    if (DEMO_USERS[email.toLowerCase()]) {
-      return { success: false, error: 'Email already registered' };
-    }
-
-    if (password.length < 6) {
-      return { success: false, error: 'Password must be at least 6 characters' };
-    }
-
-    const newUser: User = {
-      id: crypto.randomUUID(),
-      email,
-      name,
-      role: 'user',
-      tier: 'free',
+  useEffect(() => {
+    configureApiAuth(() => accessTokenRef.current);
+    const rotateToken = async (refreshToken: string) => {
+      const tokenResult = await refreshTokenApi(refreshToken);
+      setTokens(tokenResult.accessToken, tokenResult.refreshToken);
     };
 
-    setUser(newUser);
-    localStorage.setItem('auth_user', JSON.stringify(newUser));
-    return { success: true };
+    const bootstrap = async () => {
+      const storedAccessToken = localStorage.getItem(ACCESS_TOKEN_STORAGE_KEY);
+      const storedRefreshToken = localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
+
+      if (!storedAccessToken && !storedRefreshToken) {
+        setIsLoading(false);
+        return;
+      }
+
+      try {
+        if (storedAccessToken) {
+          accessTokenRef.current = storedAccessToken;
+          const profile = await getCurrentUserApi();
+          setUser(mapApiUserToAuthUser(profile));
+          return;
+        }
+
+        if (storedRefreshToken) {
+          await rotateToken(storedRefreshToken);
+          const profile = await getCurrentUserApi();
+          setUser(mapApiUserToAuthUser(profile));
+        }
+      } catch {
+        if (!storedRefreshToken) {
+          clearSession();
+          return;
+        }
+
+        try {
+          await rotateToken(storedRefreshToken);
+          const profile = await getCurrentUserApi();
+          setUser(mapApiUserToAuthUser(profile));
+        } catch {
+          clearSession();
+        }
+      } finally {
+        setIsLoading(false);
+      }
+    };
+
+    void bootstrap();
+  }, []);
+
+  const login = async (email: string, password: string): Promise<AuthResult> => {
+    try {
+      const result = await loginApi({ email, password });
+      setTokens(result.accessToken, result.refreshToken);
+      setUser(mapApiUserToAuthUser(result.user));
+      return { success: true };
+    } catch (error) {
+      return toAuthFailure(error);
+    }
+  };
+
+  const signup = async (email: string, password: string, name: string): Promise<AuthResult> => {
+    try {
+      const result = await registerApi({ email, password, name });
+      setTokens(result.accessToken, result.refreshToken);
+      setUser(mapApiUserToAuthUser(result.user));
+      return { success: true };
+    } catch (error) {
+      return toAuthFailure(error);
+    }
   };
 
   const logout = () => {
-    setUser(null);
-    localStorage.removeItem('auth_user');
+    clearSession();
   };
 
   const isSuperAdmin = () => user?.role === 'super-admin';
@@ -140,7 +198,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     <AuthContext.Provider
       value={{
         user,
-        isAuthenticated: !!user,
+        isAuthenticated: Boolean(user),
         isLoading,
         login,
         signup,
